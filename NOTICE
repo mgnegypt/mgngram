@@ -1,0 +1,15 @@
+MGNGRAM
+Copyright (C) 2026 Mahmoud Nassar
+
+MGNGRAM is built on Kurigram:
+  https://github.com/kurigram-org/kurigram
+  Copyright (C) 2024-present KurimuzonAkuma
+  Licensed under the GNU Lesser General Public License v3.0 or later.
+
+Kurigram is a fork of Pyrogram:
+  Copyright (C) 2017-present Dan <https://github.com/delivrance>
+  Licensed under the GNU Lesser General Public License v3.0 or later.
+
+MGNGRAM does not include Kurigram or Pyrogram source code; it depends
+on Kurigram as a library. This project is not affiliated with Telegram,
+Kurigram, or Pyrogram.

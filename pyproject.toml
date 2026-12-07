@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.26.3"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mgngram"
+version = "0.1.0"
+description = "MGNGRAM - Arabic-first Telegram bot framework built on Kurigram (MTProto)"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Mahmoud Nassar" }]
+keywords = ["telegram", "mtproto", "bot", "kurigram", "arabic"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Natural Language :: Arabic",
+    "Natural Language :: English",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Communications :: Chat",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# Kurigram is taken from its official repository at an exact release tag,
+# never from a package index, so the installed source is always known.
+# See docs/UPSTREAM.md for the pinned commit and the update procedure.
+dependencies = [
+    "kurigram @ git+https://github.com/kurigram-org/kurigram.git@v2.2.28",
+]
+
+[project.optional-dependencies]
+fast = ["kurigram[fast] @ git+https://github.com/kurigram-org/kurigram.git@v2.2.28"]
+media = ["yt-dlp>=2025.1.1"]
+dev = ["ruff>=0.8"]
+
+[project.scripts]
+mgngram = "mgngram.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mgnegypt/mgngram"
+Source = "https://github.com/mgnegypt/mgngram"
+Upstream = "https://github.com/kurigram-org/kurigram"
+
+# Kurigram is a direct git reference on purpose (see docs/UPSTREAM.md).
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mgngram"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
