@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MGNGRAM logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0f0c"/>
+      <stop offset="1" stop-color="#123524"/>
+    </linearGradient>
+    <linearGradient id="plane" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dffb0"/>
+      <stop offset="1" stop-color="#1fbf6b"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#1fbf6b" stroke-opacity="0.35" stroke-width="4"/>
+  <!-- Paper plane -->
+  <path d="M118 262 L404 118 L316 398 L238 316 L168 352 L196 282 Z" fill="url(#plane)"/>
+  <path d="M238 316 L404 118 L316 398 Z" fill="#0e7a43" opacity="0.55"/>
+  <path d="M118 262 L238 316 L196 282 Z" fill="#0e7a43" opacity="0.35"/>
+  <!-- M monogram base -->
+  <path d="M150 430 L196 372 L256 424 L316 372 L362 430" fill="none" stroke="#7dffb0" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

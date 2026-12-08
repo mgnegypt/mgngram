@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.png" alt="MGNGRAM" width="160">
+</p>
+
 # MGNGRAM
 
 مكتبة عربية أولًا لبناء بوتات تيليجرام، مبنية على
@@ -114,3 +118,10 @@ from a package index. See [docs/ROADMAP.md](docs/ROADMAP.md).
 MGNGRAM مبنية على Kurigram، وKurigram مبنية على Pyrogram، وكلاهما تحت
 رخصة LGPL-3.0. التفاصيل في [NOTICE](NOTICE). المشروع غير تابع لتيليجرام
 ولا لفريق Kurigram.
+
+## الترخيص
+
+MGNGRAM مرخّصة تحت [LGPL-3.0-or-later](LICENSE)، نفس ترخيص
+Kurigram اللي بتعتمد عليها. نسبة المكونات الخارجية في
+[NOTICE](NOTICE). المساهمة مرحّب بيها، شوف
+[CONTRIBUTING.md](CONTRIBUTING.md).
