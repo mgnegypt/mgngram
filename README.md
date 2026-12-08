@@ -1,81 +1,72 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="MGNGRAM" width="160">
+  <img src="docs/assets/logo.png" alt="MGNGRAM logo" width="180">
 </p>
 
-# MGNGRAM
+<h1 align="center">MGNGRAM</h1>
 
-مكتبة عربية أولًا لبناء بوتات تيليجرام، مبنية على
-[Kurigram](https://github.com/kurigram-org/kurigram) — فورك Pyrogram النشط
-اللي بيدعم أحدث مزايا تيليجرام عبر بروتوكول MTProto.
+<p align="center">
+  مكتبة عربية أولًا لبناء بوتات تيليجرام، مبنية على
+  <a href="https://github.com/kurigram-org/kurigram">Kurigram</a>
+  — فورك Pyrogram النشط اللي بيدعم أحدث مزايا تيليجرام عبر بروتوكول MTProto.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mgnegypt/mgngram/actions/workflows/ci.yml"><img src="https://github.com/mgnegypt/mgngram/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/mgnegypt/mgngram/releases"><img src="https://img.shields.io/github/v/release/mgnegypt/mgngram" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0--or--later-green" alt="License"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python">
+  <img src="https://img.shields.io/badge/Kurigram-v2.2.28%20pinned-orange" alt="Kurigram pinned">
+</p>
 
 Kurigram هي محرك الاتصال بتيليجرام. MGNGRAM هي الطبقة اللي فوقه:
 الأدوات اللي مطوّر البوت بيحتاجها فعلًا، جاهزة ومختبَرة، بدل ما كل
-واحد يبنيها من الصفر ويقع في نفس المشاكل.
-
-## الحالة
-
-الإصدار **0.6.0** بيضيف أدوات المطوّر فوق التخزين وإدارة الجروبات والميديا: هيكل
-المكتبة، تثبيت Kurigram من الريبو الرسمي بإصدار محدد ومعروف، وأدوات
-حقيقية مختبَرة:
-
-- **توافق مع تغييرات Kurigram** — مثلًا `get_profile_photos` اتشالت في
-  Kurigram 2.2.28؛ في MGNGRAM بتجيب صورة البروفايل بدالة واحدة شغالة
-  ومختبَرة: `get_profile_photo_file_id` و`download_profile_photo`.
-- **إعادة محاولة واعية بـ FloodWait** — `call_with_flood_wait` بتستنى
-  المدة اللي تيليجرام طلبها وبتعيد، بسقف أمان عشان البوت ميعلّقش.
-- **بانِي أزرار إنلاين** — `Keyboard` بسلسلة واحدة، مع تحقق من كل زرار
-  وحد الـ 64 بايت للـ callback data.
-- **أداة فحص** — `mgngram doctor` بتقولك إصدار MGNGRAM وإصدار Kurigram
-  المثبّت، وهل هو نفس الإصدار المثبّت عليه الشغل ولا لأ.
-- **فاحص توافق وتحديثات** — `mgngram check` بيتحقق إن كل دالة بنعتمد
-  عليها موجودة في Kurigram المثبّتة بنفس التوقيع، و`mgngram update-check`
-  بيقولك لو نزل إصدار Kurigram أحدث من المثبّت، قبل ما أي حاجة تقع.
-- **حد سرعة وحماية سبام** — `SpamGuard` وديكوريتور `protect` بحد لكل
-  مستخدم وشات وكشف الرسائل المتكررة، فالفلوود ما يوصلش لمنطق البوت.
-- **أخطاء مفهومة** — `explain_error` و`friendly_errors` بيترجموا أخطاء
-  تيليجرام الخام لعربي (أو إنجليزي) واضح، مع حفظ النص الأصلي.
-- **كاش مستخدمين وصور** — `UserCache` بيخزن نتائج `get_users` وصور
-  البروفايل بمدة صلاحية، فالطلبات ما تتكررش على الفاضي.
-- **ميديا وموسيقى** (`pip install "mgngram[media]"`) — بحث وتحميل
-  يوتيوب بـ yt-dlp، وجلب الصور بالتوازي مع البحث، وكروت أغاني مرسومة
-  بقالبين (`tray` و`glass`) بدعم عربي وخطوط Cairo، وطابور تشغيل لكل
-  شات مع أزرار تحكم عربية (السابق/التالي/إيقاف/خلط/تكرار).
-- **إدارة جروبات** — ترحيب بمتغيرات `{name}` و`{chat}`، كابتشا حسابية
-  بأزرار للأعضاء الجداد (رسائلهم بتتمسح لحد ما يجاوبوا)، منع روابط
-  وكلمات ممنوعة مع تحذيرات بتتصعّد لكتم أو حظر، فلاتر كلمات وملاحظات
-  `#اسم` وقوانين، و17 أمر مشرف جاهز (`/warn` `/mute` `/ban` `/kick`
-  `/filter` `/note` `/captcha on` `/antilink on` وغيرهم). كل ميزة
-  بتتفعّل من إعدادات الشات، والمشرفين عمرهم ما بيتمسّوا.
-- **تخزين دائم ولغات وإذاعة** — إعدادات الجروبات والتحذيرات بتتحفظ
-  في SQLite (من غير أي مكتبات زيادة) أو Redis أو Postgres وبتفضل
-  بعد إعادة التشغيل، وترجمة عربي/إنجليزي مدمجة مع أسماء أوامر
-  باللغتين وتفضيل لغة لكل مستخدم وشات، وإذاعة آمنة بمعدل محدود
-  وانتظار FloodWait وتقرير وصول كامل.
-- **أدوات مطوّر** — `mgngram new music-bot my-bot` بيولّد مشروع بوت
-  جاهز (قوالب موسيقى وجروبات وذكاء اصطناعي وأساسي)، وحالة محادثة
-  FSM دائمة التخزين، وميدلوير (تسجيل/خنق/أخطاء/قياس)، ونظام
-  إضافات بعزل أخطاء. الدليل الكامل في [docs/GUIDE.md](docs/GUIDE.md)
-  ومعرض الأمثلة في [docs/EXAMPLES.md](docs/EXAMPLES.md).
-
-الخطة الكاملة في [docs/ROADMAP.md](docs/ROADMAP.md)، وطريقة متابعة
-إصدارات Kurigram وتحديثها في [docs/UPSTREAM.md](docs/UPSTREAM.md).
+واحد يبنيها من الصفر ويقع في نفس المشاكل. أي كود Kurigram / Pyrogram
+قديم بيشتغل زي ما هو، لأن الأساس نفسه موجود تحت:
+`from pyrogram import Client, filters`.
 
 ## التثبيت
 
+التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI من MGNGRAM.
+
 ```bash
-pip install git+https://github.com/mgnegypt/mgngram.git
+# الأساس
+pip install git+https://github.com/mgnegypt/mgngram.git@v0.6.0
+
+# مع أدوات الميديا والموسيقى
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v0.6.0"
+
+# مع Redis وPostgres للتخزين
+pip install "mgngram[storage] @ git+https://github.com/mgnegypt/mgngram.git@v0.6.0"
 ```
 
-ده بيثبّت Kurigram تلقائيًا من ريبوها الرسمي عند الإصدار المثبّت
-**v2.2.28** بالضبط عشان مصدر المكتبة يبقى معروف دايمًا. التوزيع
-من GitHub فقط، بقرار صريح: مفيش نسخة PyPI من MGNGRAM.
+Kurigram نفسها بتتثبت تلقائيًا من ريبوها الرسمي عند الإصدار المثبّت
+**v2.2.28** بالضبط، عشان مصدر المكتبة يبقى معروف دايمًا. اتأكد في
+أي وقت:
 
-## مثال سريع
+```bash
+mgngram doctor        # الإصدارات + فحص التوافق
+mgngram check         # كل دالة بنعتمد عليها موجودة في Kurigram؟
+mgngram update-check  # نزل إصدار Kurigram أحدث؟
+```
+
+## بداية سريعة
+
+مشروع بوت جاهز بأمر واحد:
+
+```bash
+mgngram new music-bot my-bot   # أو group-bot أو ai-bot أو basic-bot
+cd my-bot
+pip install -r requirements.txt
+cp .env.example .env           # املأ API_ID و API_HASH و BOT_TOKEN
+python bot.py
+```
+
+أو من الصفر:
 
 ```python
 import os
 
-from mgngram import Client, Keyboard, filters
+from mgngram import Client, Keyboard, SpamGuard, filters, protect
 
 app = Client(
     "my_bot",
@@ -83,9 +74,11 @@ app = Client(
     api_hash=os.environ["API_HASH"],
     bot_token=os.environ["BOT_TOKEN"],
 )
+guard = SpamGuard()
 
 
-@app.on_message(filters.command("start"))
+@app.on_message(filters.command(["start", "ابدأ"]))
+@protect(guard)
 async def start(client, message):
     markup = (
         Keyboard()
@@ -99,29 +92,78 @@ async def start(client, message):
 app.run()
 ```
 
-أي كود Kurigram / Pyrogram قديم بيشتغل زي ما هو، لأن الأساس نفسه
-موجود تحت: `from pyrogram import Client, filters`.
+## الميزات
+
+### التوافق والحماية
+
+- **فحص توافق Kurigram** — `mgngram check` بيتحقق إن كل دالة بنعتمد
+  عليها موجودة بنفس التوقيع، و`update-check` بينبّهك لإصدار أحدث
+  قبل ما أي حاجة تقع.
+- **بدائل للدوال المحذوفة** — مثلًا `get_profile_photos` اتشالت في
+  Kurigram 2.2.28؛ هنا صورة البروفايل بدالة واحدة شغالة:
+  `get_profile_photo_file_id`.
+- **حماية سبام** — `SpamGuard` وديكوريتور `protect` بحد سرعة لكل
+  مستخدم وشات وكشف رسائل متكررة.
+- **FloodWait** — `call_with_flood_wait` بيستنى المدة اللي تيليجرام
+  طلبها وبيعاود، بسقف أمان.
+- **أخطاء مفهومة** — `explain_error` و`friendly_errors` بعربي واضح
+  أو إنجليزي، مع حفظ النص الأصلي.
+- **كاش** — `UserCache` للمستخدمين وصور البروفايل بمدة صلاحية.
+
+### الميديا والموسيقى
+
+بحث وتحميل يوتيوب بـ yt-dlp، جلب صور المستخدم والشات بالتوازي مع
+البحث، كروت أغاني مرسومة بقالبين (`tray` و`glass`) بدعم عربي كامل
+وخطوط Cairo، وطابور تشغيل لكل شات مع أزرار تحكم عربية.
+
+### إدارة الجروبات
+
+ترحيب بمتغيرات `{name}` و`{chat}`، كابتشا حسابية بأزرار للأعضاء
+الجداد، منع روابط وكلمات ممنوعة، تحذيرات بتتصعّد لكتم أو حظر،
+فلاتر وملاحظات `#اسم` وقوانين، و17 أمر مشرف جاهز بالعربي
+والإنجليزي. المشرفين عمرهم ما بيتمسّوا بأي إجراء.
+
+### التخزين واللغات والإذاعة
+
+إعدادات وتحذيرات دائمة في SQLite (من غير مكتبات زيادة) أو Redis أو
+Postgres، ترجمة عربي/إنجليزي مدمجة مع أسماء أوامر باللغتين وتفضيل
+لغة لكل مستخدم وشات، وإذاعة آمنة بمعدل محدود وتقرير وصول كامل.
+
+### أدوات المطوّر
+
+قوالب مشاريع جاهزة بـ `mgngram new`، حالة محادثة FSM دائمة
+التخزين، ميدلوير (تسجيل/خنق/أخطاء/قياس)، ونظام إضافات بعزل أخطاء.
+
+## التوثيق والأمثلة
+
+| الملف | فيه إيه |
+| --- | --- |
+| [docs/GUIDE.md](docs/GUIDE.md) | دليل المطوّر الكامل بالعربي |
+| [docs/EXAMPLES.md](docs/EXAMPLES.md) | معرض الأمثلة الجاهزة للتشغيل |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | خطة المراحل وحالتها |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | تثبيت إصدار Kurigram وطريقة تحديثه |
+| [CHANGELOG.md](CHANGELOG.md) | سجل التغييرات لكل إصدار |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | إزاي تساهم |
+
+أمثلة جاهزة في مجلد `examples/`: بوت أساسي، صورة بروفايل، بوت
+محمي، بوت موسيقى كامل، بوت إدارة جروبات، وتخزين مع إذاعة.
 
 ## English summary
 
 MGNGRAM is an Arabic-first Telegram bot framework built on
-[Kurigram](https://github.com/kurigram-org/kurigram) (the actively
-maintained Pyrogram fork, MTProto). Kurigram is the connection engine;
-MGNGRAM adds the tested layer bot builders need: compatibility helpers
-for upstream API changes, flood-wait aware retries, a fluent inline
-keyboard builder, and a `mgngram doctor` version check. Kurigram is
-pinned to the official repository at tag **v2.2.28**, never installed
-from a package index. See [docs/ROADMAP.md](docs/ROADMAP.md).
+[Kurigram](https://github.com/kurigram-org/kurigram), the actively
+maintained Pyrogram fork (MTProto). Kurigram is the connection
+engine; MGNGRAM adds the tested layer bot builders need: upstream
+compatibility checks and helpers, spam protection, flood-wait aware
+retries, media/music tooling with drawn song cards, group management,
+persistent storage (SQLite/Redis/Postgres), Arabic/English i18n, safe
+broadcast, FSM, middleware, plugins and project scaffolding.
+Distribution is GitHub only, by decision: there is no PyPI package.
+Kurigram is pinned to its official repository at tag **v2.2.28**.
 
 ## الترخيص والفضل
 
-MGNGRAM مبنية على Kurigram، وKurigram مبنية على Pyrogram، وكلاهما تحت
-رخصة LGPL-3.0. التفاصيل في [NOTICE](NOTICE). المشروع غير تابع لتيليجرام
-ولا لفريق Kurigram.
-
-## الترخيص
-
 MGNGRAM مرخّصة تحت [LGPL-3.0-or-later](LICENSE)، نفس ترخيص
-Kurigram اللي بتعتمد عليها. نسبة المكونات الخارجية في
-[NOTICE](NOTICE). المساهمة مرحّب بيها، شوف
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Kurigram اللي بتعتمد عليها. MGNGRAM مبنية على Kurigram، وKurigram
+مبنية على Pyrogram، ونسبة المكونات الخارجية في [NOTICE](NOTICE).
+المشروع غير تابع لتيليجرام ولا لفريق Kurigram.
