@@ -101,7 +101,14 @@ class _CardRenderer:
 
     def draw_text(self, img, xy, text, font, fill, anchor="ls") -> None:
         layer = self.Image.new("RGBA", img.size, (0, 0, 0, 0))
-        self.ImageDraw.Draw(layer).text(xy, text, font=font, fill=fill, anchor=anchor)
+        kwargs = {}
+        if self.raqm and any("\u0600" <= char <= "\u06ff" for char in str(text)):
+            # Raqm needs the direction told explicitly, otherwise Arabic
+            # is shaped left-to-right and comes out mirrored.
+            kwargs = {"direction": "rtl", "language": "ar"}
+        self.ImageDraw.Draw(layer).text(
+            xy, text, font=font, fill=fill, anchor=anchor, **kwargs
+        )
         img.alpha_composite(layer)
 
     # -- shapes -------------------------------------------------------
@@ -350,3 +357,160 @@ class SongCard:
 def render_song_card(**kwargs: object) -> io.BytesIO:
     """Convenience wrapper: ``render_song_card(title=..., ...)``."""
     return SongCard(**kwargs).render()  # type: ignore[arg-type]
+
+
+# -- extra card templates (welcome / stats / quote) -------------------
+# Same 1280x720 canvas and black/green identity as the logo.
+
+def _wrap(renderer: _CardRenderer, text: str, font, max_width: float, limit: int = 4):
+    words = str(text).split()
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        trial = f"{current} {word}".strip()
+        if font.getlength(renderer.ar(trial)) <= max_width or not current:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+        if len(lines) >= limit:
+            break
+    if current and len(lines) < limit:
+        lines.append(current)
+    return lines
+
+
+def _identity_background(renderer: _CardRenderer):
+    canvas = renderer.Image.new("RGBA", (W * S, H * S), (11, 15, 12, 255))
+    glow = renderer.Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = renderer.ImageDraw.Draw(glow)
+    draw.ellipse(
+        (W * S * 0.55, -H * S * 0.45, W * S * 1.25, H * S * 0.55),
+        fill=(31, 191, 107, 90),
+    )
+    draw.ellipse(
+        (-W * S * 0.25, H * S * 0.55, W * S * 0.35, H * S * 1.35),
+        fill=(31, 191, 107, 55),
+    )
+    canvas.alpha_composite(glow.filter(renderer.ImageFilter.GaussianBlur(90 * S)))
+    return canvas
+
+
+@dataclass
+class WelcomeCard:
+    """Group welcome card: member photo, name and chat name."""
+
+    user_name: str
+    chat_name: str = ""
+    user_image: object | None = None
+    greeting: str = "أهلًا بيك"
+    fonts: FontPaths | None = None
+
+    def render(self) -> io.BytesIO:
+        renderer = _CardRenderer(self.fonts)
+        canvas = _identity_background(renderer)
+        photo = renderer.card(self.user_image, 300, 300, 36, border=5)
+        renderer.place(canvas, photo, 300, H // 2)
+        x = 1190 * S
+        renderer.draw_text(
+            canvas, (x, 300 * S),
+            renderer.fit_text(self.greeting, renderer.font(False, 34), 680 * S),
+            renderer.font(False, 34), (125, 255, 176, 255), anchor="rs",
+        )
+        renderer.draw_text(
+            canvas, (x, 395 * S),
+            renderer.fit_text(self.user_name, renderer.font(True, 64), 680 * S),
+            renderer.font(True, 64), "white", anchor="rs",
+        )
+        if self.chat_name:
+            renderer.draw_text(
+                canvas, (x, 465 * S),
+                renderer.fit_text(
+                    f"في {self.chat_name}", renderer.font(False, 32), 680 * S
+                ),
+                renderer.font(False, 32), (255, 255, 255, 200), anchor="rs",
+            )
+        return renderer._to_png(canvas)
+
+
+@dataclass
+class StatsCard:
+    """Stats card: title plus up to four label/value pairs."""
+
+    title: str
+    stats: list[tuple[str, str]]
+    fonts: FontPaths | None = None
+
+    def render(self) -> io.BytesIO:
+        renderer = _CardRenderer(self.fonts)
+        canvas = _identity_background(renderer)
+        renderer.draw_text(
+            canvas, (W * S // 2, 150 * S),
+            renderer.fit_text(self.title, renderer.font(True, 52), 1000 * S),
+            renderer.font(True, 52), "white", anchor="ms",
+        )
+        shown = self.stats[:4]
+        if shown:
+            slot = W // len(shown)
+            for index, (label, value) in enumerate(shown):
+                cx = (slot * index + slot // 2) * S
+                renderer.draw_text(
+                    canvas, (cx, 400 * S),
+                    renderer.fit_text(value, renderer.font(True, 72), (slot - 40) * S),
+                    renderer.font(True, 72), (125, 255, 176, 255), anchor="ms",
+                )
+                renderer.draw_text(
+                    canvas, (cx, 465 * S),
+                    renderer.fit_text(label, renderer.font(False, 30), (slot - 40) * S),
+                    renderer.font(False, 30), (255, 255, 255, 210), anchor="ms",
+                )
+        return renderer._to_png(canvas)
+
+
+@dataclass
+class QuoteCard:
+    """Quote card: wrapped quote text with optional author photo."""
+
+    text: str
+    author: str = ""
+    author_image: object | None = None
+    fonts: FontPaths | None = None
+
+    def render(self) -> io.BytesIO:
+        renderer = _CardRenderer(self.fonts)
+        canvas = _identity_background(renderer)
+        if self.author_image is not None:
+            photo = renderer.card(self.author_image, 220, 220, 30, border=5)
+            renderer.place(canvas, photo, 240, H // 2 - 40)
+            text_x, max_width = 1180 * S, 760 * S
+        else:
+            text_x, max_width = 1160 * S, 1040 * S
+        font = renderer.font(True, 44)
+        lines = _wrap(renderer, self.text, font, max_width)
+        start_y = (H // 2 - 40) * S - (len(lines) - 1) * 34 * S
+        for index, line in enumerate(lines):
+            renderer.draw_text(
+                canvas, (text_x, start_y + index * 68 * S),
+                renderer.ar(line), font, "white", anchor="rs",
+            )
+        if self.author:
+            renderer.draw_text(
+                canvas, (text_x, start_y + len(lines) * 68 * S + 20 * S),
+                renderer.fit_text(
+                    f"— {self.author}", renderer.font(False, 30), max_width
+                ),
+                renderer.font(False, 30), (125, 255, 176, 255), anchor="rs",
+            )
+        return renderer._to_png(canvas)
+
+
+def render_welcome_card(**kwargs: object) -> io.BytesIO:
+    return WelcomeCard(**kwargs).render()  # type: ignore[arg-type]
+
+
+def render_stats_card(**kwargs: object) -> io.BytesIO:
+    return StatsCard(**kwargs).render()  # type: ignore[arg-type]
+
+
+def render_quote_card(**kwargs: object) -> io.BytesIO:
+    return QuoteCard(**kwargs).render()  # type: ignore[arg-type]

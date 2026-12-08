@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0 - 2026-12-08
+
+Media bundle (no AI, by decision), verified against the same
+Kurigram v2.2.28 pin.
+
+- Social downloader presets: TikTok, Instagram, X, YouTube,
+  Facebook and Reddit links download as ready-to-send video files,
+  with explicit platform detection and clear unsupported-link errors.
+- Sticker maker: photo stickers with optional caption bar and text
+  stickers, both 512x512 with transparency.
+- Extra drawn cards in the logo identity: welcome, stats and quote,
+  with right-aligned Arabic layout.
+- Group games: quiz engine with choices and points, persistent
+  leaderboard through any storage backend, and dice.
+- `examples/media_bot.py`: social download, stickers and quiz in
+  one bot.
+
 ## 0.6.0 - 2026-12-08
 
 Phase 5: developer tools, verified against the same Kurigram

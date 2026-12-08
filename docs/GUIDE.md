@@ -131,3 +131,20 @@ fsm.update_data(chat_id, user_id, name="محمود")
 الإجراء الكامل في [UPSTREAM.md](UPSTREAM.md). القاعدة: التاج ما
 بيتحركش غير بعد قراءة ملاحظات الإصدار وفحص الدوال اللي بنعتمد
 عليها وتشغيل الاختبارات.
+
+## منزّل السوشيال والملصقات والكروت والألعاب
+
+```python
+from mgngram import download_social_async, make_sticker, make_text_sticker
+
+result = await download_social_async(url, "downloads")  # تيك توك/إنستجرام/إكس/...
+sticker = make_sticker(photo_bytes, caption="أهلًا")
+text_sticker = make_text_sticker("نص الملصق")
+```
+
+كروت إضافية بنفس هوية كارت الأغنية: `render_welcome_card` و
+`render_stats_card` و`render_quote_card`.
+
+ألعاب الجروبات: `QuizEngine` بأسئلة واختيارات ونقاط، و
+`Leaderboard` بيحفظ النقاط في أي تخزين، و`roll_dice` للنرد.
+مثال كامل في `examples/media_bot.py`.

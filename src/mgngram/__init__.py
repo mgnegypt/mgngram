@@ -21,10 +21,30 @@ from typing import Any
 
 from .broadcast import BroadcastReport, broadcast
 from .cache import TTLCache, UserCache
-from .cards import TEMPLATES, FontPaths, SongCard, render_song_card
+from .cards import (
+    TEMPLATES,
+    FontPaths,
+    QuoteCard,
+    SongCard,
+    StatsCard,
+    WelcomeCard,
+    render_quote_card,
+    render_song_card,
+    render_stats_card,
+    render_welcome_card,
+)
 from .compat import download_profile_photo, get_profile_photo_file_id
 from .errors import ExplainedError, explain_error, friendly_errors
 from .fsm import FSM, FSMContext, InvalidTransition, State
+from .games import (
+    Leaderboard,
+    Question,
+    QuizEngine,
+    QuizResult,
+    parse_quiz_callback,
+    quiz_keyboard,
+    roll_dice,
+)
 from .groups import CaptchaChallenge, GroupManager, GroupSettings, WarnResult, contains_link
 from .i18n import COMMAND_ALIASES, LanguageStore, Translator, commands_for, detect_language
 from .keyboard import Keyboard
@@ -72,6 +92,14 @@ from .queue import (
 )
 from .ratelimit import GuardDecision, RateLimiter, SpamGuard, protect
 from .retry import call_with_flood_wait, flood_wait_seconds
+from .social import (
+    SUPPORTED_PLATFORMS,
+    SocialDownload,
+    detect_platform,
+    download_social,
+    download_social_async,
+)
+from .stickers import make_sticker, make_text_sticker
 from .storage import (
     MemoryStorage,
     PostgresStorage,
@@ -98,7 +126,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -196,6 +224,26 @@ __all__ = [
     "load_plugins",
     "scaffold",
     "with_middleware",
+    "Leaderboard",
+    "Question",
+    "QuizEngine",
+    "QuizResult",
+    "QuoteCard",
+    "SUPPORTED_PLATFORMS",
+    "SocialDownload",
+    "StatsCard",
+    "WelcomeCard",
+    "detect_platform",
+    "download_social",
+    "download_social_async",
+    "make_sticker",
+    "make_text_sticker",
+    "parse_quiz_callback",
+    "quiz_keyboard",
+    "render_quote_card",
+    "render_stats_card",
+    "render_welcome_card",
+    "roll_dice",
 ]
 
 
