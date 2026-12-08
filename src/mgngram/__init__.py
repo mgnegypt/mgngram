@@ -54,7 +54,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 __all__ = [
     "QUALITIES",

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -101,10 +102,14 @@ def _default_ydl_factory(options: dict[str, Any]) -> Any:
 def _format_selector(quality: str, audio: bool) -> str:
     if audio or quality == "audio":
         return "bestaudio[ext=m4a]/bestaudio/best"
+    # YouTube serves video and audio separately; a plain "best" picks
+    # an audio-only stream. Merge best video + best audio (ffmpeg),
+    # falling back to a progressive file, then anything available.
     if quality == "best":
-        return "best[ext=mp4]/best"
+        return "bestvideo+bestaudio/best"
     return (
-        f"best[height<={quality}][ext=mp4]/best[height<={quality}]/best"
+        f"bestvideo[height<={quality}]+bestaudio/"
+        f"best[height<={quality}]/best"
     )
 
 
@@ -143,6 +148,14 @@ class Downloader:
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
+            "merge_output_format": "mp4",
+            "retries": 5,
+            "fragment_retries": 5,
+            "extractor_retries": 3,
+            "socket_timeout": 30,
+            # YouTube extraction needs a JS runtime for full formats
+            # (live streams especially); use whatever is installed.
+            "js_runtimes": _js_runtimes(),
             "outtmpl": str(self.output_dir / "%(title).80s [%(id)s].%(ext)s"),
         }
         if self.cookies_file:
@@ -333,6 +346,15 @@ class Downloader:
                 )
             )
         return results
+
+
+def _js_runtimes() -> dict[str, dict[str, str]]:
+    runtimes: dict[str, dict[str, str]] = {}
+    for name in ("deno", "node"):
+        path = shutil.which(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return runtimes or {"deno": {}}
 
 
 def _download_ranges(seconds: int):

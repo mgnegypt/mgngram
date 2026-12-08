@@ -85,16 +85,68 @@ class ExplainedError:
     original: str  # original error text, preserved
     wait_seconds: float | None = None
 
+    def __str__(self) -> str:
+        return self.message
+
+
+# yt-dlp failure text -> (arabic, english). Matched on message content
+# because yt-dlp raises one DownloadError class for everything.
+_DOWNLOAD_PATTERNS: tuple[tuple[str, tuple[str, str]], ...] = (
+    (
+        "Requested format is not available",
+        (
+            "الصيغة المطلوبة مش متاحة للرابط ده. جرّب جودة أقل أو صوت بس.",
+            "The requested format is not available for this link.",
+        ),
+    ),
+    (
+        "timed out",
+        (
+            "الاتصال بالمنصة وقع أو بطيء. جرّب تاني بعد شوية.",
+            "The connection to the platform timed out. Try again.",
+        ),
+    ),
+    (
+        "Private video",
+        ("الفيديو ده خاص ومش متاح للتحميل.", "This video is private."),
+    ),
+    (
+        "Video unavailable",
+        ("الفيديو ده مش متاح.", "This video is unavailable."),
+    ),
+    (
+        "login required",
+        (
+            "المحتوى ده محتاج تسجيل دخول. مرّر ملف كوكيز للمكتبة.",
+            "This content needs a login; pass a cookies file.",
+        ),
+    ),
+    (
+        "Unsupported URL",
+        ("الرابط ده مش مدعوم.", "This URL is not supported."),
+    ),
+)
+
+
+def _download_explanation(text: str) -> tuple[str, str] | None:
+    lowered = text.lower()
+    for needle, pair in _DOWNLOAD_PATTERNS:
+        if needle.lower() in lowered:
+            return pair
+    return None
+
 
 def explain_error(error: BaseException, *, lang: str = "ar") -> ExplainedError:
     """Explain a Telegram error in Arabic (default) or English."""
     code = type(error).__name__
     pair = _EXPLANATIONS.get(code)
     if pair is None:
+        pair = _download_explanation(str(error))
+    if pair is None:
         message = (
-            "حصل خطأ من تيليجرام مش معروف للمكتبة. النص الأصلي محفوظ تحت."
+            "حصل خطأ مش معروف للمكتبة. النص الأصلي محفوظ في اللوج."
             if lang == "ar"
-            else "An unrecognised Telegram error occurred. Original text preserved."
+            else "An unrecognised error occurred. Original text preserved."
         )
     else:
         message = pair[0] if lang == "ar" else pair[1]

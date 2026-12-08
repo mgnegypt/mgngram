@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from mgngram import (
     Downloader,
     detect_platform,
+    explain_error,
     format_duration,
     send_download,
 )
@@ -114,7 +115,10 @@ class DownloadTests(unittest.TestCase):
                 on_progress=seen.append,
             )
             self.assertTrue(result.path.exists())
-            self.assertIn("height<=720", FakeYDL.last_options["format"])
+            self.assertIn("bestvideo[height<=720]+bestaudio", FakeYDL.last_options["format"])
+            self.assertEqual(FakeYDL.last_options["merge_output_format"], "mp4")
+            self.assertEqual(FakeYDL.last_options["retries"], 5)
+            self.assertIn("js_runtimes", FakeYDL.last_options)
             self.assertEqual(seen[0].percent, 50.0)
 
     def test_download_audio(self) -> None:
@@ -200,6 +204,19 @@ class FakeClient:
 
     async def send_audio(self, chat_id, audio, **kwargs):
         self.audios.append((chat_id, audio, kwargs))
+
+
+class ExplainDownloadErrorTests(unittest.TestCase):
+    def test_format_unavailable_arabic(self) -> None:
+        error = RuntimeError(
+            "ERROR: [youtube] X: Requested format is not available"
+        )
+        explained = explain_error(error)
+        self.assertIn("الصيغة المطلوبة مش متاحة", str(explained))
+
+    def test_timeout_arabic(self) -> None:
+        explained = explain_error(RuntimeError("The read operation timed out"))
+        self.assertIn("الاتصال بالمنصة", str(explained))
 
 
 class TelegramSendTests(unittest.IsolatedAsyncioTestCase):

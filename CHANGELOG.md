@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1 - 2026-12-08
+
+Fixes from the first live bot trial:
+
+- Video downloads merge best video + best audio (ffmpeg) instead of
+  a plain "best" that silently picked audio-only streams on YouTube
+  and Instagram; output is mp4.
+- YouTube extraction gets an installed JS runtime (deno/node) so
+  full formats, live streams included, are available.
+- Network resilience: retries, fragment/extractor retries and a
+  socket timeout (a SoundCloud metadata timeout failed a download).
+- `explain_error` now explains yt-dlp download failures in Arabic
+  (format unavailable, timeout, private, login required) and
+  stringifies to the plain message.
+
 ## 1.0.0 - 2026-12-08
 
 Complete pivot by the owner's decision: MGNGRAM is now a media
