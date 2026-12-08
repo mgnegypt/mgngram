@@ -21,6 +21,8 @@ import asyncio
 import json
 import re
 import shutil
+import subprocess
+import tempfile
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -129,11 +131,13 @@ class Downloader:
         cookies_file: str | None = None,
         ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
         url_opener: Callable[[str], str] | None = None,
+        cover_embedder: Callable[[Path, str], Path] | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
         self.cookies_file = cookies_file
         self._ydl_factory = ydl_factory or _default_ydl_factory
         self._url_opener = url_opener or self._open_url
+        self._cover_embedder = cover_embedder or self._embed_cover
 
     @staticmethod
     def _open_url(url: str) -> str:
@@ -258,6 +262,7 @@ class Downloader:
         audio: bool = False,
         live_duration: int | None = None,
         live_from_start: bool = False,
+        embed_cover: bool = True,
         on_progress: Callable[[Progress], None] | None = None,
     ) -> DownloadResult:
         """Download one link.
@@ -266,7 +271,9 @@ class Downloader:
         the same as quality="audio". For a live stream,
         ``live_duration`` records that many seconds;
         ``live_from_start`` rewinds to the stream start when the
-        platform allows it.
+        platform allows it. Audio downloads embed the cover image
+        into the file itself (attached picture) unless
+        ``embed_cover=False``.
         """
         if quality not in QUALITIES:
             raise ValueError(f"quality must be one of {QUALITIES}.")
@@ -304,6 +311,9 @@ class Downloader:
             if not candidates:
                 raise FileNotFoundError(f"Download finished but no file for {url}")
             path = candidates[-1]
+        thumbnail = spotify_thumb or str(info.get("thumbnail") or "")
+        if audio and embed_cover and thumbnail:
+            path = self._cover_embedder(path, thumbnail)
         duration = info.get("duration")
         return DownloadResult(
             platform=platform,
@@ -312,13 +322,52 @@ class Downloader:
             uploader=spotify_artist
             or str(info.get("uploader") or info.get("channel") or ""),
             duration=int(duration) if duration else None,
-            thumbnail=spotify_thumb or str(info.get("thumbnail") or ""),
+            thumbnail=thumbnail,
             is_live=bool(info.get("is_live")),
             audio=audio,
         )
 
     async def download_async(self, url: str, **kwargs: Any) -> DownloadResult:
         return await asyncio.to_thread(lambda: self.download(url, **kwargs))
+
+    def _embed_cover(self, path: Path, thumbnail_url: str) -> Path:
+        """Embed the cover image into an audio file with ffmpeg.
+
+        The picture becomes an attached_pic stream inside the file,
+        so Telegram and music players show it as the track cover.
+        Any failure keeps the original file untouched.
+        """
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg or path.suffix.lower() not in {
+            ".m4a", ".mp3", ".ogg", ".opus", ".flac",
+        }:
+            return path
+        try:
+            request = urllib.request.Request(
+                thumbnail_url, headers={"User-Agent": "Mozilla/5.0 MGNGRAM"}
+            )
+            with urllib.request.urlopen(request, timeout=20) as response:
+                cover_bytes = response.read()
+            with tempfile.TemporaryDirectory() as tmp:
+                cover = Path(tmp) / "cover.jpg"
+                cover.write_bytes(cover_bytes)
+                output = Path(tmp) / ("covered" + path.suffix)
+                command = [
+                    ffmpeg, "-y", "-i", str(path), "-i", str(cover),
+                    "-map", "0:a", "-map", "1:v",
+                    "-c:a", "copy", "-c:v", "mjpeg",
+                    "-disposition:v", "attached_pic",
+                ]
+                if path.suffix.lower() == ".mp3":
+                    command += ["-id3v2_version", "3"]
+                command.append(str(output))
+                subprocess.run(
+                    command, check=True, capture_output=True, timeout=120
+                )
+                shutil.move(str(output), str(path))
+        except Exception:
+            return path
+        return path
 
     def download_playlist(
         self, url: str, *, limit: int = 20, **kwargs: Any

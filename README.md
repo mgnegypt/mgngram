@@ -27,7 +27,7 @@ Kurigram هي محرك MTProto. MGNGRAM طبقة تحميل خفيفة فوقه:
 التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
 
 ```bash
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.0.1"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.1.0"
 ```
 
 ## الاستخدام
@@ -42,7 +42,7 @@ dl = Downloader("downloads")
 info = dl.probe(url)                    # عنوان ومدة وناشر، من غير تحميل
 result = dl.download(url)               # أفضل فيديو
 result = dl.download(url, quality="720")
-result = dl.download(url, audio=True)   # صوت بس
+result = dl.download(url, audio=True)   # صوت بس، والغلاف مدموج في الملف
 result = await dl.download_async(url)   # نسخة async
 ```
 
@@ -91,6 +91,12 @@ result = dl.download(live_url, live_from_start=True)
 result = dl.download("https://open.spotify.com/track/...")
 results = dl.download_playlist("https://open.spotify.com/playlist/...", limit=20)
 ```
+
+الصوت بيتبعت وصورة الغلاف مدموجة جواه نفسه (attached picture)،
+فبتظهر في تيليجرام ومشغلات الموسيقى. عطّلها بـ `embed_cover=False`.
+
+في البوتات: `/video` للفيديو و`/audio` للصوت، والمستخدم يختار
+حسب ما يحب، خصوصًا في يوتيوب وفيسبوك وإنستجرام وتيك توك.
 
 ### تقدم التحميل والكوكيز
 

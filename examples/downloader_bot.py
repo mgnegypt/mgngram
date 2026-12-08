@@ -1,8 +1,8 @@
 """بوت تحميل بـ MGNGRAM: ابعت أي رابط والبوت يرجّع الملف.
 
 يدعم يوتيوب ويوتيوب لايف وتيك توك وفيسبوك وإنستجرام وسبوتيفاي
-وساوندكلاود. أوامر: /audio للصوت بس، /live 60 لتسجيل 60 ثانية
-من بث مباشر، /probe لمعلومات الرابط.
+وساوندكلاود. أوامر: /video للفيديو، /audio للصوت بس مع الغلاف
+مدموج، /live 60 لتسجيل 60 ثانية من بث مباشر، /probe للمعلومات.
 """
 
 import os
@@ -25,9 +25,21 @@ async def start(client, message):
     await message.reply(
         "ابعت رابط يوتيوب أو تيك توك أو فيسبوك أو إنستجرام أو "
         "سبوتيفاي أو ساوندكلاود وهرجّع لك الملف.\n"
-        "/audio رابط — صوت بس\n"
+        "/video رابط — فيديو\n"
+        "/audio رابط — صوت بس مع صورة الغلاف مدموجة\n"
         "/live 60 رابط — تسجيل 60 ثانية من بث مباشر\n"
         "/probe رابط — معلومات الرابط"
+    )
+
+
+@app.on_message(filters.command(["video", "فيديو"]))
+async def video_command(client, message):
+    match = URL_RE.search(message.text or "")
+    if not match:
+        await message.reply("ابعت الرابط بعد /video")
+        return
+    await send_download(
+        client, message, match.group(0), downloader=downloader, audio=False
     )
 
 

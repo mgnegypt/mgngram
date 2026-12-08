@@ -163,6 +163,32 @@ class DownloadTests(unittest.TestCase):
             )
             self.assertEqual(len(results), 2)
 
+    def test_audio_embeds_cover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            def embedder(path, thumbnail):
+                calls.append((path, thumbnail))
+                return path
+
+            downloader = Downloader(
+                tmp, ydl_factory=FakeYDL, cover_embedder=embedder
+            )
+            downloader.download("https://youtu.be/abc", audio=True)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], "https://example.com/t.jpg")
+
+    def test_video_does_not_embed_cover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            downloader = Downloader(
+                tmp,
+                ydl_factory=FakeYDL,
+                cover_embedder=lambda path, thumb: calls.append(thumb) or path,
+            )
+            downloader.download("https://www.tiktok.com/@u/video/1")
+            self.assertEqual(calls, [])
+
     def test_unsupported_and_bad_quality(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             downloader = self.make(tmp)

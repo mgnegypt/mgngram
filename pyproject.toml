@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mgngram"
-version = "1.0.1"
+version = "1.1.0"
 description = "MGNGRAM - easy YouTube/TikTok/Facebook/Instagram/Spotify/SoundCloud downloading on Kurigram"
 readme = "README.md"
 license = "LGPL-3.0-or-later"

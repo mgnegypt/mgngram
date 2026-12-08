@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 - 2026-12-08
+
+- Audio downloads embed the cover image into the file itself
+  (ffmpeg attached_pic; `embed_cover=False` opts out). Failures
+  keep the original file.
+- Example bot gains `/video` next to `/audio`, so the user chooses
+  video or audio for YouTube/Facebook/Instagram/TikTok links.
+
 ## 1.0.1 - 2026-12-08
 
 Fixes from the first live bot trial:
