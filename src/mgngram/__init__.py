@@ -149,7 +149,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
 
 __all__ = [
     "REMOVED_SYMBOLS",

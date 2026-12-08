@@ -235,3 +235,46 @@ class GuardGrowthTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CaptchaRulesWelcomeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_welcome_after_captcha_has_rules_button(self) -> None:
+        manager = GroupManager(
+            defaults=GroupSettings(
+                captcha_enabled=True,
+                rules_accept_required=True,
+                rules_text="قوانين",
+            )
+        )
+        guard = GroupGuard(manager)
+        client = FakeClient(members={(1, 9): "member"})
+        join = FakeMessage(members=[member(9)])
+        await guard.handle_new_members(client, join)
+        challenge = manager.pending_captcha(1, 9)
+        self.assertIsNotNone(challenge)
+        replies = []
+
+        async def reply(text, **kwargs):
+            replies.append((text, kwargs.get("reply_markup")))
+
+        async def answer(*args, **kwargs):
+            return None
+
+        callback = SimpleNamespace(
+            data=f"mgn:captcha:{challenge.token}:{challenge.answer}",
+            from_user=member(9),
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=1, title="جروب"), reply=reply
+            ),
+            answer=answer,
+        )
+        self.assertTrue(await guard.handle_captcha_callback(client, callback))
+        self.assertTrue(replies)
+        markup = replies[-1][1]
+        self.assertIsNotNone(markup)
+        callbacks = [
+            button.callback_data
+            for row in markup.inline_keyboard
+            for button in row
+        ]
+        self.assertIn("mgn:rules:accept", callbacks)

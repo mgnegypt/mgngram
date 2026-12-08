@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1 - 2026-12-08
+
+- Fix: after a passed captcha the welcome now goes through the full
+  welcome path, so the rules-accept button and welcome card appear
+  instead of a plain text welcome that left members gated.
+
 ## 0.9.0 - 2026-12-08
 
 Ops and deploy bundle, verified against the same Kurigram v2.2.28 pin.

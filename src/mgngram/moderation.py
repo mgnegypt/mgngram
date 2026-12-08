@@ -290,14 +290,9 @@ class GroupGuard:
         if result == "ok":
             await callback.answer("تمام، أهلًا بيك.")
             if settings.welcome_enabled:
-                await callback.message.reply(
-                    settings.render_welcome(
-                        name=user.first_name or "",
-                        chat=getattr(callback.message.chat, "title", "") or "",
-                        username=getattr(user, "username", "") or "",
-                        user_id=user.id,
-                    )
-                )
+                # Full welcome path so the rules-accept button and
+                # welcome card still appear after captcha.
+                await self._send_welcome(client, callback.message, user, settings)
         elif result == "wrong":
             await callback.answer("إجابة غلط، جرّب تاني.", show_alert=True)
         elif result == "expired":
