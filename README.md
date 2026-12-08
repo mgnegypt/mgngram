@@ -30,13 +30,13 @@ Kurigram هي محرك الاتصال بتيليجرام. MGNGRAM هي الطب�
 
 ```bash
 # الأساس
-pip install git+https://github.com/mgnegypt/mgngram.git@v0.6.0
+pip install git+https://github.com/mgnegypt/mgngram.git@v0.9.0
 
 # مع أدوات الميديا والموسيقى
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v0.6.0"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v0.9.0"
 
 # مع Redis وPostgres للتخزين
-pip install "mgngram[storage] @ git+https://github.com/mgnegypt/mgngram.git@v0.6.0"
+pip install "mgngram[storage] @ git+https://github.com/mgnegypt/mgngram.git@v0.9.0"
 ```
 
 Kurigram نفسها بتتثبت تلقائيًا من ريبوها الرسمي عند الإصدار المثبّت
