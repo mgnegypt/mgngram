@@ -51,6 +51,16 @@ REQUIRED_SYMBOLS: tuple[SymbolSpec, ...] = (
     SymbolSpec("pyrogram.types.Message.edit_reply_markup", ("reply_markup",)),
     SymbolSpec("pyrogram.types.CallbackQuery.answer", ("text", "show_alert")),
     SymbolSpec(
+        "pyrogram.Client.restrict_chat_member",
+        ("chat_id", "user_id", "permissions", "until_date"),
+    ),
+    SymbolSpec("pyrogram.Client.ban_chat_member", ("chat_id", "user_id", "until_date")),
+    SymbolSpec("pyrogram.Client.unban_chat_member", ("chat_id", "user_id")),
+    SymbolSpec("pyrogram.Client.get_chat_member", ("chat_id", "user_id")),
+    SymbolSpec("pyrogram.types.ChatPermissions", ("can_send_messages",)),
+    SymbolSpec("pyrogram.filters.group"),
+    SymbolSpec("pyrogram.filters.new_chat_members"),
+    SymbolSpec(
         "pyrogram.types.InlineKeyboardButton", ("text", "callback_data", "url")
     ),
     SymbolSpec("pyrogram.types.InlineKeyboardMarkup", ("inline_keyboard",)),

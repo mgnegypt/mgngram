@@ -6,8 +6,9 @@ helpers for upstream API changes, an upstream surface/update checker,
 flood-wait aware retries, per-user/chat rate limiting with spam
 protection, plain-language Arabic/English errors, TTL user/photo
 caches, keyboard building, YouTube search/download, drawn song
-cards, and per-chat play queues with button controls. Later
-releases add group management, storage and Arabic-first tooling.
+cards, per-chat play queues with button controls, and group
+management (welcome, captcha, anti-link, warns, filters, notes).
+Later releases add storage and Arabic-first tooling.
 
 ``Client`` and ``filters`` are re-exported lazily so ``import mgngram``
 stays cheap and never fails just because Kurigram is not installed yet.
@@ -21,6 +22,7 @@ from .cache import TTLCache, UserCache
 from .cards import TEMPLATES, FontPaths, SongCard, render_song_card
 from .compat import download_profile_photo, get_profile_photo_file_id
 from .errors import ExplainedError, explain_error, friendly_errors
+from .groups import CaptchaChallenge, GroupManager, GroupSettings, WarnResult, contains_link
 from .keyboard import Keyboard
 from .media import (
     Track,
@@ -32,6 +34,18 @@ from .media import (
     parse_track_info,
     search_track,
     search_track_async,
+)
+from .moderation import (
+    GroupGuard,
+    ban_user,
+    captcha_keyboard,
+    is_admin,
+    kick_user,
+    mute_user,
+    parse_captcha_callback,
+    register_group_commands,
+    unban_user,
+    unmute_user,
 )
 from .music import NowPlaying, fetch_now_playing, fetch_photos
 from .queue import (
@@ -62,7 +76,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -117,6 +131,21 @@ __all__ = [
     "render_song_card",
     "search_track",
     "search_track_async",
+    "CaptchaChallenge",
+    "GroupGuard",
+    "GroupManager",
+    "GroupSettings",
+    "WarnResult",
+    "ban_user",
+    "captcha_keyboard",
+    "contains_link",
+    "is_admin",
+    "kick_user",
+    "mute_user",
+    "parse_captcha_callback",
+    "register_group_commands",
+    "unban_user",
+    "unmute_user",
 ]
 
 

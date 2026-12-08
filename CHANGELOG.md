@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+Phase 3: group management, verified against the same Kurigram
+v2.2.28 pin (surface check now covers 25 symbols).
+
+- `GroupSettings`/`GroupManager`: per-chat welcome text with
+  placeholders, captcha, anti-link, banned words, warn limit/action,
+  filters, notes and rules. In-memory state; persistent backends
+  arrive in phase 4 behind the same interface.
+- Captcha challenges: Arabic maths question with button choices,
+  token, timeout, attempt limit, and a gate deleting unverified
+  members' messages.
+- `mute_user`/`unmute_user`/`ban_user`/`unban_user`/`kick_user` and
+  `is_admin` (owners/admins are never moderated).
+- `GroupGuard`: new-member welcome/captcha, captcha callbacks, and
+  message moderation (link/banned-word delete + warn escalation to
+  mute/ban, keyword filters, #notes).
+- `register_group_commands`: 17 ready admin/user commands including
+  Arabic aliases for warn/mute/ban/kick/rules.
+- `examples/group_bot.py`: complete group-management bot.
+
 ## 0.3.0 - 2026-12-08
 
 Phase 2: media and music (optional `mgngram[media]` extra), verified
