@@ -182,3 +182,24 @@ register_growth_commands(app, guard)
 لحماية الهجوم، `/setlog` لسجل الإشراف، `/fban` بالرد على العضو
 للحظر العام. الأعضاء: `/level` و`/topxp`. مثال كامل في
 `examples/growth_bot.py`.
+
+## التشغيل والنشر
+
+```python
+from mgngram import ErrorAlerter, HealthServer, Scheduler, StatsTracker
+
+scheduler = Scheduler()
+scheduler.daily("daily-report", 9, 0, daily_report)   # كل يوم 9 صباحًا
+scheduler.every("cleanup", 3600, cleanup)             # كل ساعة
+```
+
+- `StatsTracker` بيعد المستخدمين والشاتات والنشاط اليومي في التخزين.
+- `ErrorAlerter` بيبعت أخطاء الهاندلرز لشات الأدمن بخنق تكرار،
+  وبيتركب كميدلوير.
+- `HealthServer` نقطة صحة HTTP (`GET /health`) لمنصات النشر.
+  بوتات MTProto ما بتستخدمش ويبهوك Bot API، فدي البديل الحقيقي.
+- `run_bots([bot1, bot2])` بيشغّل أكتر من بوت في عملية واحدة.
+- نسخ احتياطي: `mgngram backup --db mgngram.db` والاستعادة
+  `mgngram restore --db mgngram.db`.
+- قوالب `mgngram new` فيها Dockerfile وdocker-compose ووحدة
+  systemd جاهزين. مثال كامل في `examples/ops_bot.py`.

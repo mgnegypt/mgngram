@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0 - 2026-12-08
+
+Ops and deploy bundle, verified against the same Kurigram v2.2.28 pin.
+
+- Scheduler: interval, daily and one-shot jobs with failure isolation.
+- StatsTracker: users/chats seen and daily activity, persistent.
+- ErrorAlerter: throttled handler-error alerts to the admin chat,
+  usable as middleware.
+- HealthServer: dependency-free HTTP /health endpoint with uptime
+  and stats (MTProto bots do not use Bot API webhooks).
+- run_bots: several bots in one process.
+- Backup/restore: JSON export/import of all storage namespaces,
+  with `mgngram backup` and `mgngram restore` CLI commands.
+- Scaffolds now include Dockerfile, docker-compose.yml and a
+  systemd unit. Example: `examples/ops_bot.py`.
+
 ## 0.8.0 - 2026-12-08
 
 Group growth bundle, verified against the same Kurigram v2.2.28 pin.

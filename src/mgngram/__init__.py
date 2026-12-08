@@ -19,6 +19,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from .backup import (
+    backup_to_file,
+    export_storage,
+    import_storage,
+    restore_from_file,
+)
 from .broadcast import BroadcastReport, broadcast
 from .cache import TTLCache, UserCache
 from .cards import (
@@ -90,6 +96,13 @@ from .moderation import (
     unmute_user,
 )
 from .music import NowPlaying, fetch_now_playing, fetch_photos
+from .ops import (
+    ErrorAlerter,
+    HealthServer,
+    Scheduler,
+    StatsTracker,
+    run_bots,
+)
 from .plugins import PluginReport, PluginResult, load_plugins
 from .queue import (
     PlayQueue,
@@ -136,7 +149,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -262,6 +275,15 @@ __all__ = [
     "XPSystem",
     "level_for_xp",
     "register_growth_commands",
+    "ErrorAlerter",
+    "HealthServer",
+    "Scheduler",
+    "StatsTracker",
+    "backup_to_file",
+    "export_storage",
+    "import_storage",
+    "restore_from_file",
+    "run_bots",
 ]
 
 

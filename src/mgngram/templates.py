@@ -16,6 +16,39 @@ API_HASH=
 BOT_TOKEN=
 """
 
+_DOCKERFILE = """FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+CMD ["python", "bot.py"]
+"""
+
+_COMPOSE = """services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+"""
+
+_SYSTEMD = """[Unit]
+Description={name} Telegram bot (MGNGRAM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/{name}
+EnvironmentFile=/opt/{name}/.env
+ExecStart=/opt/{name}/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
 _GITIGNORE = """__pycache__/
 *.session
 *.session-journal
@@ -271,6 +304,9 @@ def scaffold(template: str, name: str, destination: str | Path | None = None) ->
     root.mkdir(parents=True, exist_ok=True)
 
     files = dict(_TEMPLATES[template])
+    files["Dockerfile"] = _DOCKERFILE
+    files["docker-compose.yml"] = _COMPOSE
+    files[f"{name}.service"] = _SYSTEMD.replace("{name}", name)
     files[".env.example"] = _ENV_EXAMPLE
     files[".gitignore"] = _GITIGNORE
     files["README.md"] = (

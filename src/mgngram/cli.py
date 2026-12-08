@@ -96,6 +96,16 @@ def main(argv: list[str] | None = None) -> int:
     new_parser = subparsers.add_parser("new", help="Scaffold a new bot project")
     new_parser.add_argument("template", choices=list(TEMPLATE_NAMES))
     new_parser.add_argument("name", help="Project directory name")
+    backup_parser = subparsers.add_parser(
+        "backup", help="Export SQLite storage to a JSON backup"
+    )
+    backup_parser.add_argument("--db", default="mgngram.db")
+    backup_parser.add_argument("--out", default="mgngram-backup.json")
+    restore_parser = subparsers.add_parser(
+        "restore", help="Restore a JSON backup into SQLite storage"
+    )
+    restore_parser.add_argument("--db", default="mgngram.db")
+    restore_parser.add_argument("--in", dest="source", default="mgngram-backup.json")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return _doctor()
@@ -105,6 +115,29 @@ def main(argv: list[str] | None = None) -> int:
         return _update_check()
     if args.command == "new":
         return _new(args.template, args.name)
+    if args.command == "backup":
+        from .backup import backup_to_file, export_storage
+        from .storage import SQLiteStorage
+
+        storage = SQLiteStorage(args.db)
+        try:
+            entries = sum(len(v) for v in export_storage(storage)["data"].values())
+            backup_to_file(storage, args.out)
+        finally:
+            storage.close()
+        print(f"Backed up {entries} entries to {args.out}")
+        return 0
+    if args.command == "restore":
+        from .backup import restore_from_file
+        from .storage import SQLiteStorage
+
+        storage = SQLiteStorage(args.db)
+        try:
+            count = restore_from_file(storage, args.source)
+        finally:
+            storage.close()
+        print(f"Restored {count} entries from {args.source}")
+        return 0
     parser.print_help()
     return 0
 
