@@ -1,9 +1,15 @@
 """The ``mgngram`` command line.
 
-For now it ships one command, ``doctor``, which reports the MGNGRAM
-version and whether the installed Kurigram matches the pinned release
-this MGNGRAM was verified against. Project scaffolding
-(``mgngram new ...``) is planned in docs/ROADMAP.md.
+- ``mgngram doctor`` - MGNGRAM/Kurigram versions against the pin,
+  plus the upstream API surface summary.
+- ``mgngram check`` - verify every upstream symbol MGNGRAM relies on
+  exists in the installed Kurigram with the expected parameters.
+- ``mgngram update-check`` - ask GitHub whether a newer Kurigram
+  release exists than the pinned one. Detection only; moving the pin
+  follows docs/UPSTREAM.md.
+
+Project scaffolding (``mgngram new ...``) is planned in
+docs/ROADMAP.md.
 """
 
 from __future__ import annotations
@@ -12,6 +18,7 @@ import argparse
 import sys
 
 from . import __version__
+from .surface import check_api_surface, check_for_upstream_update
 from .upstream import check_upstream
 
 
@@ -20,20 +27,66 @@ def _doctor() -> int:
     print(f"MGNGRAM {__version__}")
     print(f"Upstream: {info['name']} {info['pinned_tag']} ({info['pinned_commit'][:12]})")
     print(f"Installed Kurigram: {info['installed_version'] or 'not installed'}")
-    if info["matches_pin"]:
+    if not info["matches_pin"]:
+        print("Status: MISMATCH - reinstall from the pinned tag, see docs/UPSTREAM.md.")
+        return 1
+    report = check_api_surface()
+    total = len(report.results)
+    if report.ok:
+        print(f"API surface: OK - all {total} required symbols present.")
         print("Status: OK - installed Kurigram matches the pinned release.")
         return 0
-    print("Status: MISMATCH - reinstall from the pinned tag, see docs/UPSTREAM.md.")
+    print(f"API surface: {len(report.problems)} of {total} symbols have problems.")
+    print("Run `mgngram check` for details.")
     return 1
+
+
+def _check() -> int:
+    report = check_api_surface()
+    for result in report.results:
+        mark = "ok" if result.status == "ok" else result.status.upper()
+        line = f"[{mark}] {result.spec.path}"
+        if result.detail:
+            line += f" - {result.detail}"
+        print(line)
+    for removed, replacement in report.removed_covered.items():
+        print(f"[covered] {removed} was removed upstream; use {replacement}")
+    if report.ok:
+        print(f"All {len(report.results)} required symbols are present.")
+        return 0
+    print(f"{len(report.problems)} symbol(s) need attention before upgrading.")
+    return 1
+
+
+def _update_check() -> int:
+    try:
+        info = check_for_upstream_update()
+    except Exception as error:  # network, rate limit, bad payload
+        print(f"Could not check for Kurigram updates: {error}")
+        return 1
+    print(f"Pinned Kurigram: {info.pinned_tag}")
+    print(f"Latest Kurigram: {info.latest_tag or 'unknown'}")
+    if info.update_available:
+        print(f"Update available: {info.release_url}")
+        print("Follow docs/UPSTREAM.md before moving the pin.")
+    else:
+        print("No update: the pin is the latest release.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mgngram", description="MGNGRAM tools")
     subparsers = parser.add_subparsers(dest="command")
     subparsers.add_parser("doctor", help="Check MGNGRAM and Kurigram versions")
+    subparsers.add_parser("check", help="Verify the upstream API surface")
+    subparsers.add_parser("update-check", help="Check for a newer Kurigram release")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return _doctor()
+    if args.command == "check":
+        return _check()
+    if args.command == "update-check":
+        return _update_check()
     parser.print_help()
     return 0
 

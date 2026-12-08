@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 - 2026-12-08
+
+Phase 1: compatibility and protection, verified against the same
+Kurigram v2.2.28 pin.
+
+- `check_api_surface` and `mgngram check`: verify every upstream
+  symbol MGNGRAM relies on exists with the expected parameters;
+  removed symbols are reported with their MGNGRAM replacement.
+- `check_for_upstream_update` and `mgngram update-check`: detect a
+  newer Kurigram release on GitHub without moving the pin.
+- `RateLimiter`, `SpamGuard`, and the `protect` handler decorator:
+  per-user and per-chat sliding-window limits plus repeated-message
+  detection.
+- `explain_error` and `friendly_errors`: common Telegram errors in
+  plain Arabic or English, original text preserved.
+- `TTLCache` and `UserCache`: cached user and profile-photo lookups
+  with a shorter lifetime for negative results.
+- `mgngram doctor` now includes the API surface summary.
+
 ## 0.1.0 - 2026-12-07
 
 First foundation release, verified against Kurigram v2.2.28

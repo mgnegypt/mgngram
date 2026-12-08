@@ -26,5 +26,7 @@ jobs:
           python -m pip install .
       - name: Doctor
         run: mgngram doctor
+      - name: Upstream API surface
+        run: mgngram check
       - name: Tests
         run: python -m unittest discover -s tests -v
