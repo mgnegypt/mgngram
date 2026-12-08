@@ -45,6 +45,11 @@ REQUIRED_SYMBOLS: tuple[SymbolSpec, ...] = (
     SymbolSpec("pyrogram.Client.answer_callback_query", ("callback_query_id",)),
     SymbolSpec("pyrogram.types.Message.reply", ("text", "reply_markup")),
     SymbolSpec("pyrogram.types.Message.reply_photo", ("photo", "caption")),
+    SymbolSpec("pyrogram.types.Message.delete", ("revoke",)),
+    SymbolSpec("pyrogram.Client.get_chat", ("chat_id",)),
+    SymbolSpec("pyrogram.Client.on_callback_query"),
+    SymbolSpec("pyrogram.types.Message.edit_reply_markup", ("reply_markup",)),
+    SymbolSpec("pyrogram.types.CallbackQuery.answer", ("text", "show_alert")),
     SymbolSpec(
         "pyrogram.types.InlineKeyboardButton", ("text", "callback_data", "url")
     ),

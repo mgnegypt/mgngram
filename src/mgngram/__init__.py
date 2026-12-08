@@ -5,8 +5,9 @@ MGNGRAM adds the layer bot builders actually need on top: compatibility
 helpers for upstream API changes, an upstream surface/update checker,
 flood-wait aware retries, per-user/chat rate limiting with spam
 protection, plain-language Arabic/English errors, TTL user/photo
-caches, and keyboard building. Later releases add media, group
-management, storage and Arabic-first tooling.
+caches, keyboard building, YouTube search/download, drawn song
+cards, and per-chat play queues with button controls. Later
+releases add group management, storage and Arabic-first tooling.
 
 ``Client`` and ``filters`` are re-exported lazily so ``import mgngram``
 stays cheap and never fails just because Kurigram is not installed yet.
@@ -17,9 +18,31 @@ from __future__ import annotations
 from typing import Any
 
 from .cache import TTLCache, UserCache
+from .cards import TEMPLATES, FontPaths, SongCard, render_song_card
 from .compat import download_profile_photo, get_profile_photo_file_id
 from .errors import ExplainedError, explain_error, friendly_errors
 from .keyboard import Keyboard
+from .media import (
+    Track,
+    cover_image,
+    download_audio,
+    download_audio_async,
+    download_thumbnail,
+    format_duration,
+    parse_track_info,
+    search_track,
+    search_track_async,
+)
+from .music import NowPlaying, fetch_now_playing, fetch_photos
+from .queue import (
+    PlayQueue,
+    QueuedTrack,
+    QueueManager,
+    RepeatMode,
+    apply_control,
+    controls_keyboard,
+    parse_control_callback,
+)
 from .ratelimit import GuardDecision, RateLimiter, SpamGuard, protect
 from .retry import call_with_flood_wait, flood_wait_seconds
 from .surface import (
@@ -39,7 +62,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -71,6 +94,29 @@ __all__ = [
     "friendly_errors",
     "get_profile_photo_file_id",
     "protect",
+    "FontPaths",
+    "NowPlaying",
+    "PlayQueue",
+    "QueueManager",
+    "QueuedTrack",
+    "RepeatMode",
+    "SongCard",
+    "TEMPLATES",
+    "Track",
+    "apply_control",
+    "controls_keyboard",
+    "cover_image",
+    "download_audio",
+    "download_audio_async",
+    "download_thumbnail",
+    "fetch_now_playing",
+    "fetch_photos",
+    "format_duration",
+    "parse_control_callback",
+    "parse_track_info",
+    "render_song_card",
+    "search_track",
+    "search_track_async",
 ]
 
 

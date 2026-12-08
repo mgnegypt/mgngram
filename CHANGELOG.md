@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 - 2026-12-08
+
+Phase 2: media and music (optional `mgngram[media]` extra), verified
+against the same Kurigram v2.2.28 pin.
+
+- `Track`, `search_track`/`search_track_async`, `download_audio`,
+  thumbnail fetching with fallback, and duration formatting on yt-dlp,
+  with injectable factories for network-free tests.
+- `SongCard`/`render_song_card`: drawn 1280x720 now-playing cards in
+  two templates (`tray` from the third music bot, `glass` from the
+  first), Arabic shaping via raqm or arabic-reshaper/python-bidi,
+  caller-supplied Cairo fonts.
+- `PlayQueue`/`QueueManager`: per-chat queue with history, repeat
+  (off/all/one), shuffle, pause/resume, skip and remove.
+- Arabic playback controls: `controls_keyboard`,
+  `parse_control_callback`, `apply_control`.
+- `fetch_now_playing`: YouTube search and user/chat photo downloads
+  in parallel, card rendered off the event loop.
+- `examples/music_bot.py`: complete /play bot with queue and controls.
+  Voice-chat streaming itself stays with the caller's audio library.
+
 ## 0.2.0 - 2026-12-08
 
 Phase 1: compatibility and protection, verified against the same
