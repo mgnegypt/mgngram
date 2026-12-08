@@ -297,11 +297,9 @@ class Downloader:
         if on_progress is not None:
             options["progress_hooks"] = [lambda data: on_progress(_to_progress(data))]
 
-        with self._ydl_factory(options) as ydl:
-            info = ydl.extract_info(target, download=True)
-            if info.get("entries"):
-                info = info["entries"][0]
-            filename = ydl.prepare_filename(info)
+        info, filename = self._extract_with_fallbacks(
+            platform, target, options
+        )
         path = Path(filename)
         if not path.exists():
             candidates = sorted(
@@ -326,6 +324,36 @@ class Downloader:
             is_live=bool(info.get("is_live")),
             audio=audio,
         )
+
+    def _extract_with_fallbacks(
+        self, platform: str, target: str, options: dict[str, Any]
+    ) -> tuple[dict[str, Any], str]:
+        """Extract+download, retrying YouTube 403s via other clients.
+
+        YouTube sometimes answers 403 for one player client's stream
+        URLs while another client works. That is a root-cause retry,
+        not a format downgrade: same quality, different client.
+        """
+        clients: list[list[str] | None] = [None]
+        if platform == "youtube":
+            clients += [["android"], ["ios"], ["web_safari"], ["tv"]]
+        last_error: Exception | None = None
+        for client in clients:
+            attempt = dict(options)
+            if client:
+                attempt["extractor_args"] = {"youtube": {"player_client": client}}
+            try:
+                with self._ydl_factory(attempt) as ydl:
+                    info = ydl.extract_info(target, download=True)
+                    if info.get("entries"):
+                        info = info["entries"][0]
+                    return info, ydl.prepare_filename(info)
+            except Exception as error:
+                last_error = error
+                if "403" not in str(error) and "Forbidden" not in str(error):
+                    raise
+        assert last_error is not None
+        raise last_error
 
     async def download_async(self, url: str, **kwargs: Any) -> DownloadResult:
         return await asyncio.to_thread(lambda: self.download(url, **kwargs))

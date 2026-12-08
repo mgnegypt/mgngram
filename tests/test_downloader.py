@@ -232,6 +232,27 @@ class FakeClient:
         self.audios.append((chat_id, audio, kwargs))
 
 
+class ForbiddenFallbackTests(unittest.TestCase):
+    def test_youtube_403_retries_other_client(self) -> None:
+        attempts = []
+
+        class FlakyYDL(FakeYDL):
+            def extract_info(self, target, download=True):
+                attempts.append(self.options.get("extractor_args"))
+                if len(attempts) == 1:
+                    raise RuntimeError("HTTP Error 403: Forbidden")
+                return super().extract_info(target, download=download)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = Downloader(tmp, ydl_factory=FlakyYDL)
+            result = downloader.download("https://youtu.be/abc")
+            self.assertTrue(result.path.exists())
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(
+                attempts[1], {"youtube": {"player_client": ["android"]}}
+            )
+
+
 class ExplainDownloadErrorTests(unittest.TestCase):
     def test_format_unavailable_arabic(self) -> None:
         error = RuntimeError(

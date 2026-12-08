@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 - 2026-12-08
+
+- YouTube 403 during download retries through other player clients
+  (android, ios, web_safari, tv) at the same quality instead of
+  failing; `explain_error` explains 403 in Arabic.
+
 ## 1.1.0 - 2026-12-08
 
 - Audio downloads embed the cover image into the file itself

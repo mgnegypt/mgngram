@@ -27,7 +27,7 @@ Kurigram هي محرك MTProto. MGNGRAM طبقة تحميل خفيفة فوقه:
 التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
 
 ```bash
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.1.0"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.1.1"
 ```
 
 ## الاستخدام

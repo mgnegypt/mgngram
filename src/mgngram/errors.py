@@ -100,6 +100,13 @@ _DOWNLOAD_PATTERNS: tuple[tuple[str, tuple[str, str]], ...] = (
         ),
     ),
     (
+        "403",
+        (
+            "المنصة رفضت التحميل مؤقتًا (403). جرّب تاني بعد شوية.",
+            "The platform refused the download (403). Try again shortly.",
+        ),
+    ),
+    (
         "timed out",
         (
             "الاتصال بالمنصة وقع أو بطيء. جرّب تاني بعد شوية.",
