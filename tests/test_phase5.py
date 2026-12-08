@@ -137,7 +137,10 @@ class PluginTests(unittest.TestCase):
                 encoding="utf-8",
             )
             app: list[str] = []
-            report = load_plugins(app, directory=root)
+            # The broken plugin logs its traceback on purpose; capture it
+            # so CI annotations stay clean.
+            with self.assertLogs("mgngram.plugins", level="ERROR"):
+                report = load_plugins(app, directory=root)
             self.assertEqual(app, ["good"])
             self.assertEqual(report.loaded, ["good"])
             self.assertEqual([result.name for result in report.failed], ["broken"])
