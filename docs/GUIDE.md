@@ -1,0 +1,133 @@
+# دليل MGNGRAM
+
+MGNGRAM مكتبة عربية أولًا لبناء بوتات تيليجرام فوق
+[Kurigram](https://github.com/kurigram-org/kurigram) (MTProto).
+التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
+
+## التثبيت
+
+```bash
+pip install git+https://github.com/mgnegypt/mgngram.git
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git"
+pip install "mgngram[storage] @ git+https://github.com/mgnegypt/mgngram.git"
+```
+
+Kurigram نفسها بتتثبت تلقائيًا من ريبوها الرسمي عند إصدار مثبّت
+ومعروف. اتأكد في أي وقت:
+
+```bash
+mgngram doctor        # الإصدارات + فحص التوافق
+mgngram check         # كل دالة بنعتمد عليها موجودة؟
+mgngram update-check  # نزل Kurigram أحدث؟
+```
+
+## بداية سريعة
+
+```bash
+mgngram new music-bot my-bot
+cd my-bot
+pip install -r requirements.txt
+cp .env.example .env
+python bot.py
+```
+
+القوالب: `music-bot` و`group-bot` و`ai-bot` و`basic-bot`.
+
+```python
+import os
+from mgngram import Client, Keyboard, filters
+
+app = Client(
+    "my_bot",
+    api_id=int(os.environ["API_ID"]),
+    api_hash=os.environ["API_HASH"],
+    bot_token=os.environ["BOT_TOKEN"],
+)
+
+@app.on_message(filters.command(["start", "ابدأ"]))
+async def start(client, message):
+    markup = Keyboard().button("تشغيل", callback_data="play").build()
+    await message.reply("أهلًا بيك", reply_markup=markup)
+
+app.run()
+```
+
+أي كود Kurigram/Pyrogram قديم بيشتغل زي ما هو:
+`from pyrogram import Client, filters`.
+
+## الحماية والتوافق
+
+- `SpamGuard` + ديكوريتور `protect`: حد سرعة لكل مستخدم وشات وكشف
+  رسائل متكررة، والفلوود ما يوصلش لمنطق البوت.
+- `call_with_flood_wait`: إعادة محاولة بانتظار FLOOD_WAIT بسقف أمان.
+- `explain_error` و`friendly_errors`: أخطاء تيليجرام بعربي واضح.
+- `get_profile_photo_file_id`: صورة البروفايل بالطريقة الشغالة بعد
+  ما Kurigram شالت `get_profile_photos`.
+- `UserCache`: كاش مستخدمين وصور بمدة صلاحية.
+
+## الموسيقى
+
+`fetch_now_playing` بيبحث في يوتيوب ويجيب صورة المستخدم والشات
+بالتوازي ويرسم كارت الأغنية (قالب `tray` أو `glass`، خطوط Cairo من
+`MGNGAM_FONT_BOLD` و`MGNGAM_FONT_REGULAR`). `PlayQueue` و
+`QueueManager` بيديروا الطابور لكل شات، و`controls_keyboard` مع
+`apply_control` أزرار التحكم العربية. تشغيل الصوت في الـ voice chat
+محتاج مكتبة صوت زي py-tgcalls تتوصل على الطابور.
+
+## إدارة الجروبات
+
+`GroupManager` بإعدادات لكل شات: ترحيب بمتغيرات، كابتشا للأعضاء
+الجداد، منع روابط وكلمات ممنوعة، تحذيرات بتتصعّد لكتم أو حظر،
+فلاتر وملاحظات `#اسم` وقوانين. `register_group_commands` بيسجّل 17
+أمر مشرف جاهز. المشرفين عمرهم ما بيتمسّوا بأي إجراء.
+
+## التخزين
+
+```python
+from mgngram import GroupManager, SQLiteStorage
+
+manager = GroupManager(storage=SQLiteStorage("mgngram.db"))
+```
+
+SQLite مدمجة من غير مكتبات زيادة. Redis وPostgres في إضافة
+`mgngram[storage]`. الإعدادات والتحذيرات والفلاتر والملاحظات بتفضل
+بعد إعادة التشغيل.
+
+## اللغات
+
+`Translator` بترجمة عربي/إنجليزي مدمجة ومفاتيح خاصة بيك،
+`commands_for("warn")` بترجع `["warn", "تحذير"]`، و`LanguageStore`
+بيحفظ لغة كل مستخدم وشات وبيكتشفها من لغة تيليجرام.
+
+## الإذاعة
+
+```python
+report = await broadcast(client, chat_ids, "نص الإذاعة", rate_per_second=20)
+print(report.sent, report.blocked, report.failed)
+```
+
+معدل محدود، انتظار FloodWait، وتقرير وصول كامل.
+
+## حالة المحادثة والميدلوير والإضافات
+
+```python
+from mgngram import FSM, State
+
+fsm = FSM(storage=SQLiteStorage("mgngram.db"))
+fsm.set_state(chat_id, user_id, State("waiting_name"))
+fsm.update_data(chat_id, user_id, name="محمود")
+```
+
+الميدلوير بيغلّف الهاندلرز: `LoggingMiddleware` و
+`ThrottlingMiddleware` و`ErrorMiddleware` و`TimingMiddleware` مع
+`apply_middleware` أو ديكوريتور `with_middleware`.
+
+الإضافات ملفات بايثون فيها `register(app, context)`، و
+`load_plugins(app, directory="plugins")` بيحمّلها بعزل أخطاء وتقرير
+باللي نجح واللي فشل.
+
+## تحديث Kurigram
+
+الإجراء الكامل في [UPSTREAM.md](UPSTREAM.md). القاعدة: التاج ما
+بيتحركش غير بعد قراءة ملاحظات الإصدار وفحص الدوال اللي بنعتمد
+عليها وتشغيل الاختبارات.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0 - 2026-12-08
+
+Phase 5: developer tools, verified against the same Kurigram
+v2.2.28 pin. Distribution decision recorded: GitHub only, no PyPI.
+
+- `mgngram new <template> <name>`: ready bot projects for
+  `music-bot`, `group-bot`, `ai-bot` and `basic-bot`, installing
+  MGNGRAM from GitHub, refusing to overwrite non-empty directories.
+- `FSM`: per chat+user conversation state and data, optional
+  transition graph, persistent through any storage backend, with a
+  Kurigram state filter.
+- Middleware: `apply_middleware`/`with_middleware` composition plus
+  logging, throttling, error and timing middleware.
+- Plugins: `load_plugins` by module name or directory, with failure
+  isolation and a loaded/failed report.
+- Arabic developer guide (`docs/GUIDE.md`) and examples gallery
+  (`docs/EXAMPLES.md`).
+
 ## 0.5.0 - 2026-12-08
 
 Phase 4: storage, languages and broadcast, verified against the same

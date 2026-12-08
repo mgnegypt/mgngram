@@ -8,8 +8,9 @@
   release exists than the pinned one. Detection only; moving the pin
   follows docs/UPSTREAM.md.
 
-Project scaffolding (``mgngram new ...``) is planned in
-docs/ROADMAP.md.
+- ``mgngram new <template> <name>`` - scaffold a ready bot project
+  (music-bot, group-bot, ai-bot, basic-bot). MGNGRAM installs from
+  GitHub only; there is no PyPI package, by decision.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import sys
 
 from . import __version__
 from .surface import check_api_surface, check_for_upstream_update
+from .templates import TEMPLATE_NAMES, scaffold
 from .upstream import check_upstream
 
 
@@ -74,12 +76,26 @@ def _update_check() -> int:
     return 0
 
 
+def _new(template: str, name: str) -> int:
+    try:
+        root = scaffold(template, name)
+    except (ValueError, FileExistsError) as error:
+        print(error)
+        return 1
+    print(f"Created {template} project in {root}/")
+    print("Next: pip install -r requirements.txt, fill .env, run python bot.py")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mgngram", description="MGNGRAM tools")
     subparsers = parser.add_subparsers(dest="command")
     subparsers.add_parser("doctor", help="Check MGNGRAM and Kurigram versions")
     subparsers.add_parser("check", help="Verify the upstream API surface")
     subparsers.add_parser("update-check", help="Check for a newer Kurigram release")
+    new_parser = subparsers.add_parser("new", help="Scaffold a new bot project")
+    new_parser.add_argument("template", choices=list(TEMPLATE_NAMES))
+    new_parser.add_argument("name", help="Project directory name")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return _doctor()
@@ -87,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         return _check()
     if args.command == "update-check":
         return _update_check()
+    if args.command == "new":
+        return _new(args.template, args.name)
     parser.print_help()
     return 0
 

@@ -9,7 +9,7 @@ caches, keyboard building, YouTube search/download, drawn song
 cards, per-chat play queues with button controls, and group
 management (welcome, captcha, anti-link, warns, filters, notes),
 persistent storage (SQLite/Redis/Postgres), Arabic/English i18n,
-and safe broadcast. Later releases add Arabic-first tooling.
+safe broadcast, FSM, middleware, plugins and project scaffolding.
 
 ``Client`` and ``filters`` are re-exported lazily so ``import mgngram``
 stays cheap and never fails just because Kurigram is not installed yet.
@@ -24,6 +24,7 @@ from .cache import TTLCache, UserCache
 from .cards import TEMPLATES, FontPaths, SongCard, render_song_card
 from .compat import download_profile_photo, get_profile_photo_file_id
 from .errors import ExplainedError, explain_error, friendly_errors
+from .fsm import FSM, FSMContext, InvalidTransition, State
 from .groups import CaptchaChallenge, GroupManager, GroupSettings, WarnResult, contains_link
 from .i18n import COMMAND_ALIASES, LanguageStore, Translator, commands_for, detect_language
 from .keyboard import Keyboard
@@ -38,6 +39,14 @@ from .media import (
     search_track,
     search_track_async,
 )
+from .middleware import (
+    ErrorMiddleware,
+    LoggingMiddleware,
+    ThrottlingMiddleware,
+    TimingMiddleware,
+    apply_middleware,
+    with_middleware,
+)
 from .moderation import (
     GroupGuard,
     ban_user,
@@ -51,6 +60,7 @@ from .moderation import (
     unmute_user,
 )
 from .music import NowPlaying, fetch_now_playing, fetch_photos
+from .plugins import PluginReport, PluginResult, load_plugins
 from .queue import (
     PlayQueue,
     QueuedTrack,
@@ -78,6 +88,7 @@ from .surface import (
     check_api_surface,
     check_for_upstream_update,
 )
+from .templates import TEMPLATE_NAMES, scaffold
 from .upstream import (
     UPSTREAM_COMMIT,
     UPSTREAM_NAME,
@@ -87,7 +98,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -170,6 +181,21 @@ __all__ = [
     "broadcast",
     "commands_for",
     "detect_language",
+    "FSM",
+    "FSMContext",
+    "ErrorMiddleware",
+    "InvalidTransition",
+    "LoggingMiddleware",
+    "PluginReport",
+    "PluginResult",
+    "State",
+    "TEMPLATE_NAMES",
+    "ThrottlingMiddleware",
+    "TimingMiddleware",
+    "apply_middleware",
+    "load_plugins",
+    "scaffold",
+    "with_middleware",
 ]
 
 
