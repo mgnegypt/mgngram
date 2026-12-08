@@ -46,6 +46,15 @@ class GroupSettings:
     mute_seconds: int = 3600
     rules_text: str = ""
     language: str = "ar"
+    # Growth bundle
+    force_subscribe_chat: str = ""  # @channel or chat id; empty = off
+    raid_protection: bool = False
+    xp_enabled: bool = False
+    log_chat_id: str = ""  # moderation log destination; empty = off
+    welcome_photo: bool = False  # drawn welcome card instead of text
+    goodbye_enabled: bool = False
+    goodbye_text: str = "{name} غادر الجروب."
+    rules_accept_required: bool = False
     filters: dict[str, str] = field(default_factory=dict)  # keyword -> reply
     notes: dict[str, str] = field(default_factory=dict)  # name -> text
 
@@ -98,6 +107,7 @@ class GroupManager:
         self._settings: dict[Any, GroupSettings] = {}
         self._warns: dict[tuple[Any, Any], list[str]] = {}
         self._captchas: dict[tuple[Any, Any], CaptchaChallenge] = {}
+        self._rules_pending: set[tuple[Any, Any]] = set()
         self._clock = clock
         self._rng = rng or random.Random()
         self._lock = threading.Lock()
@@ -254,7 +264,22 @@ class GroupManager:
         return challenge
 
     def is_unverified(self, chat_id: Any, user_id: Any) -> bool:
-        return (chat_id, user_id) in self._captchas
+        return (chat_id, user_id) in self._captchas or (
+            chat_id,
+            user_id,
+        ) in self._rules_pending
+
+    def require_rules_accept(self, chat_id: Any, user_id: Any) -> None:
+        self._rules_pending.add((chat_id, user_id))
+
+    def accept_rules(self, chat_id: Any, user_id: Any) -> bool:
+        if (chat_id, user_id) in self._rules_pending:
+            self._rules_pending.discard((chat_id, user_id))
+            return True
+        return False
+
+    def rules_pending(self, chat_id: Any, user_id: Any) -> bool:
+        return (chat_id, user_id) in self._rules_pending
 
     def verify_captcha(
         self, chat_id: Any, user_id: Any, answer: int, token: str = ""

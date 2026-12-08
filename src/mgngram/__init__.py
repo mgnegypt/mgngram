@@ -46,6 +46,15 @@ from .games import (
     roll_dice,
 )
 from .groups import CaptchaChallenge, GroupManager, GroupSettings, WarnResult, contains_link
+from .growth import (
+    FedBan,
+    ForceSubscribeGate,
+    ModLog,
+    RaidDetector,
+    XPResult,
+    XPSystem,
+    level_for_xp,
+)
 from .i18n import COMMAND_ALIASES, LanguageStore, Translator, commands_for, detect_language
 from .keyboard import Keyboard
 from .media import (
@@ -76,6 +85,7 @@ from .moderation import (
     mute_user,
     parse_captcha_callback,
     register_group_commands,
+    register_growth_commands,
     unban_user,
     unmute_user,
 )
@@ -126,7 +136,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -244,6 +254,14 @@ __all__ = [
     "render_stats_card",
     "render_welcome_card",
     "roll_dice",
+    "FedBan",
+    "ForceSubscribeGate",
+    "ModLog",
+    "RaidDetector",
+    "XPResult",
+    "XPSystem",
+    "level_for_xp",
+    "register_growth_commands",
 ]
 
 

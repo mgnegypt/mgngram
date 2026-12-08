@@ -148,3 +148,37 @@ text_sticker = make_text_sticker("نص الملصق")
 ألعاب الجروبات: `QuizEngine` بأسئلة واختيارات ونقاط، و
 `Leaderboard` بيحفظ النقاط في أي تخزين، و`roll_dice` للنرد.
 مثال كامل في `examples/media_bot.py`.
+
+## نمو الجروبات
+
+```python
+from mgngram import (
+    FedBan, ForceSubscribeGate, GroupGuard, GroupManager, GroupSettings,
+    ModLog, RaidDetector, SQLiteStorage, XPSystem,
+    register_growth_commands,
+)
+
+storage = SQLiteStorage("mgngram.db")
+manager = GroupManager(
+    defaults=GroupSettings(
+        raid_protection=True, xp_enabled=True,
+        welcome_photo=True, goodbye_enabled=True,
+        rules_accept_required=True,
+    ),
+    storage=storage,
+)
+guard = GroupGuard(
+    manager,
+    force_subscribe=ForceSubscribeGate(),
+    raid=RaidDetector(threshold=10, window=60, duration=600),
+    xp=XPSystem(storage),
+    fedban=FedBan(storage),
+    modlog=ModLog(),
+)
+register_growth_commands(app, guard)
+```
+
+أوامر المشرفين: `/fsub @channel` للاشتراك الإجباري، `/raid on`
+لحماية الهجوم، `/setlog` لسجل الإشراف، `/fban` بالرد على العضو
+للحظر العام. الأعضاء: `/level` و`/topxp`. مثال كامل في
+`examples/growth_bot.py`.

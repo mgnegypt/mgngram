@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 - 2026-12-08
+
+Group growth bundle, verified against the same Kurigram v2.2.28 pin.
+
+- Force-subscribe gate with join/verify keyboard and membership cache.
+- Raid protection: join-flood detection switches captcha on for new
+  members during the cooldown.
+- XP and levels per chat with anti-farm cooldown, level-up
+  announcements and a persistent leaderboard.
+- FedBan: global ban list shared across chats, enforced on join and
+  on message.
+- Moderation log channel for warn/mute/ban/fedban/raid actions.
+- Welcome photo card, rules-accept button gating speech, and
+  goodbye messages.
+- `register_growth_commands`: /fban /unfban /raid /fsub /setlog
+  /level /topxp. Example: `examples/growth_bot.py`.
+
 ## 0.7.0 - 2026-12-08
 
 Media bundle (no AI, by decision), verified against the same
