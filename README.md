@@ -5,9 +5,9 @@
 <h1 align="center">MGNGRAM</h1>
 
 <p align="center">
-  مكتبة عربية أولًا لبناء بوتات تيليجرام، مبنية على
-  <a href="https://github.com/kurigram-org/kurigram">Kurigram</a>
-  — فورك Pyrogram النشط اللي بيدعم أحدث مزايا تيليجرام عبر بروتوكول MTProto.
+  مكتبة تحميل سهلة فوق <a href="https://github.com/kurigram-org/kurigram">Kurigram</a>:
+  يوتيوب ويوتيوب لايف وتيك توك وفيسبوك وإنستجرام وسبوتيفاي وساوندكلاود
+  بواجهة واحدة، ودمجها في بوت تيليجرام بسطر واحد.
 </p>
 
 <p align="center">
@@ -18,55 +18,39 @@
   <img src="https://img.shields.io/badge/Kurigram-v2.2.28%20pinned-orange" alt="Kurigram pinned">
 </p>
 
-Kurigram هي محرك الاتصال بتيليجرام. MGNGRAM هي الطبقة اللي فوقه:
-الأدوات اللي مطوّر البوت بيحتاجها فعلًا، جاهزة ومختبَرة، بدل ما كل
-واحد يبنيها من الصفر ويقع في نفس المشاكل. أي كود Kurigram / Pyrogram
-قديم بيشتغل زي ما هو، لأن الأساس نفسه موجود تحت:
-`from pyrogram import Client, filters`.
+Kurigram هي محرك MTProto. MGNGRAM طبقة تحميل خفيفة فوقه: خد منها
+اللي تحتاجه وسيب الباقي، وكل كود Kurigram/Pyrogram القديم بيشتغل
+زي ما هو.
 
 ## التثبيت
 
-التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI من MGNGRAM.
+التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
 
 ```bash
-# الأساس
-pip install git+https://github.com/mgnegypt/mgngram.git@v0.9.0
-
-# مع أدوات الميديا والموسيقى
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v0.9.0"
-
-# مع Redis وPostgres للتخزين
-pip install "mgngram[storage] @ git+https://github.com/mgnegypt/mgngram.git@v0.9.0"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.0.0"
 ```
 
-Kurigram نفسها بتتثبت تلقائيًا من ريبوها الرسمي عند الإصدار المثبّت
-**v2.2.28** بالضبط، عشان مصدر المكتبة يبقى معروف دايمًا. اتأكد في
-أي وقت:
+## الاستخدام
 
-```bash
-mgngram doctor        # الإصدارات + فحص التوافق
-mgngram check         # كل دالة بنعتمد عليها موجودة في Kurigram؟
-mgngram update-check  # نزل إصدار Kurigram أحدث؟
+### تحميل مباشر
+
+```python
+from mgngram import Downloader
+
+dl = Downloader("downloads")
+
+info = dl.probe(url)                    # عنوان ومدة وناشر، من غير تحميل
+result = dl.download(url)               # أفضل فيديو
+result = dl.download(url, quality="720")
+result = dl.download(url, audio=True)   # صوت بس
+result = await dl.download_async(url)   # نسخة async
 ```
 
-## بداية سريعة
-
-مشروع بوت جاهز بأمر واحد:
-
-```bash
-mgngram new music-bot my-bot   # أو group-bot أو ai-bot أو basic-bot
-cd my-bot
-pip install -r requirements.txt
-cp .env.example .env           # املأ API_ID و API_HASH و BOT_TOKEN
-python bot.py
-```
-
-أو من الصفر:
+### بوت تيليجرام في سطر
 
 ```python
 import os
-
-from mgngram import Client, Keyboard, SpamGuard, filters, protect
+from mgngram import Client, Downloader, filters, send_download
 
 app = Client(
     "my_bot",
@@ -74,108 +58,96 @@ app = Client(
     api_hash=os.environ["API_HASH"],
     bot_token=os.environ["BOT_TOKEN"],
 )
-guard = SpamGuard()
+dl = Downloader("downloads")
 
-
-@app.on_message(filters.command(["start", "ابدأ"]))
-@protect(guard)
-async def start(client, message):
-    markup = (
-        Keyboard()
-        .button("تشغيل", callback_data="play")
-        .button("إيقاف", callback_data="stop")
-        .build()
-    )
-    await message.reply("أهلًا بيك في MGNGRAM", reply_markup=markup)
-
+@app.on_message(filters.text)
+async def handler(client, message):
+    await send_download(client, message, message.text, downloader=dl)
 
 app.run()
 ```
 
-## الميزات
+`send_download` بينزّل ويبعت الملف بالنوع الصح (فيديو/صوت/مستند)
+مع كابشن فيه العنوان والناشر والمدة، وبيعرض تقدم التحميل في رسالة
+حالة بتتعدل كل شوية.
 
-### التوافق والحماية
+### يوتيوب لايف
 
-- **فحص توافق Kurigram** — `mgngram check` بيتحقق إن كل دالة بنعتمد
-  عليها موجودة بنفس التوقيع، و`update-check` بينبّهك لإصدار أحدث
-  قبل ما أي حاجة تقع.
-- **بدائل للدوال المحذوفة** — مثلًا `get_profile_photos` اتشالت في
-  Kurigram 2.2.28؛ هنا صورة البروفايل بدالة واحدة شغالة:
-  `get_profile_photo_file_id`.
-- **حماية سبام** — `SpamGuard` وديكوريتور `protect` بحد سرعة لكل
-  مستخدم وشات وكشف رسائل متكررة.
-- **FloodWait** — `call_with_flood_wait` بيستنى المدة اللي تيليجرام
-  طلبها وبيعاود، بسقف أمان.
-- **أخطاء مفهومة** — `explain_error` و`friendly_errors` بعربي واضح
-  أو إنجليزي، مع حفظ النص الأصلي.
-- **كاش** — `UserCache` للمستخدمين وصور البروفايل بمدة صلاحية.
+```python
+# تسجيل 60 ثانية من بث مباشر
+result = dl.download(live_url, live_duration=60)
 
-### الميديا والموسيقى
+# من بداية البث لو المنصة تسمح
+result = dl.download(live_url, live_from_start=True)
+```
 
-بحث وتحميل يوتيوب بـ yt-dlp، جلب صور المستخدم والشات بالتوازي مع
-البحث، كروت أغاني مرسومة بقالبين (`tray` و`glass`) بدعم عربي كامل
-وخطوط Cairo، وطابور تشغيل لكل شات مع أزرار تحكم عربية. وكمان:
-منزّل سوشيال (تيك توك وإنستجرام وإكس ويوتيوب وفيسبوك وريديت)،
-صانع ملصقات من صورة أو نص، كروت ترحيب وإحصائيات واقتباس، وألعاب
-جروبات (مسابقات أسئلة ونقاط ولوحة صدارة ونرد).
+### سبوتيفاي
 
-### إدارة الجروبات
+سبوتيفاي ما عندوش تحميل ملفات مباشر، فالأغنية بتتطابق على يوتيوب
+بالعنوان والفنان وتتنزل صوت، زي ما spotDL بيعمل. البلاي ليست
+والألبوم بيتنزلوا أغنية أغنية:
 
-ترحيب بمتغيرات `{name}` و`{chat}`، كابتشا حسابية بأزرار للأعضاء
-الجداد، منع روابط وكلمات ممنوعة، تحذيرات بتتصعّد لكتم أو حظر،
-فلاتر وملاحظات `#اسم` وقوانين، و17 أمر مشرف جاهز بالعربي
-والإنجليزي. المشرفين عمرهم ما بيتمسّوا بأي إجراء. وحزمة نمو:
-اشتراك إجباري في قناة، حماية من هجمات الانضمام، نقاط ومستويات
-XP بلوحة صدارة، حظر عام مشترك بين الجروبات، سجل إشراف لقناة
-خاصة، ترحيب بكارت مرسوم وزر قبول قوانين، ورسالة وداع.
+```python
+result = dl.download("https://open.spotify.com/track/...")
+results = dl.download_playlist("https://open.spotify.com/playlist/...", limit=20)
+```
 
-### التخزين واللغات والإذاعة
+### تقدم التحميل والكوكيز
 
-إعدادات وتحذيرات دائمة في SQLite (من غير مكتبات زيادة) أو Redis أو
-Postgres، ترجمة عربي/إنجليزي مدمجة مع أسماء أوامر باللغتين وتفضيل
-لغة لكل مستخدم وشات، وإذاعة آمنة بمعدل محدود وتقرير وصول كامل.
+```python
+dl = Downloader("downloads", cookies_file="cookies.txt")  # لإنستجرام/فيسبوك الخاص
+result = dl.download(url, on_progress=lambda p: print(p.percent))
+```
 
-### أدوات المطوّر
+### سطر الأوامر
 
-قوالب مشاريع جاهزة بـ `mgngram new` (مع Dockerfile وdocker-compose
-ووحدة systemd)، حالة محادثة FSM دائمة التخزين، ميدلوير
-(تسجيل/خنق/أخطاء/قياس)، ونظام إضافات بعزل أخطاء. وتشغيل: مجدول
-مهام دورية ويومية، إحصائيات مستخدمين وشاتات، تنبيه أخطاء لشات
-الأدمن، نقطة صحة HTTP لمنصات النشر، تشغيل أكتر من بوت في عملية
-واحدة، ونسخ احتياطي واستعادة بأوامر `mgngram backup` و
-`mgngram restore`.
+```bash
+mgngram download <url> --quality 720
+mgngram download <url> --audio
+mgngram download <live-url> --live-duration 60
+mgngram probe <url>
+mgngram doctor   # فحص إصدار Kurigram المثبّت والتوافق
+```
 
-## التوثيق والأمثلة
+## المنصات
 
-| الملف | فيه إيه |
-| --- | --- |
-| [docs/GUIDE.md](docs/GUIDE.md) | دليل المطوّر الكامل بالعربي |
-| [docs/EXAMPLES.md](docs/EXAMPLES.md) | معرض الأمثلة الجاهزة للتشغيل |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | خطة المراحل وحالتها |
-| [docs/UPSTREAM.md](docs/UPSTREAM.md) | تثبيت إصدار Kurigram وطريقة تحديثه |
-| [CHANGELOG.md](CHANGELOG.md) | سجل التغييرات لكل إصدار |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | إزاي تساهم |
+| المنصة | فيديو | صوت | ملاحظات |
+| --- | --- | --- | --- |
+| YouTube | نعم | نعم | جودات 360 لحد أفضل جودة |
+| YouTube Live | نعم | نعم | تسجيل بمدة أو من البداية |
+| TikTok | نعم | نعم | |
+| Facebook | نعم | نعم | المحتوى الخاص محتاج كوكيز |
+| Instagram | نعم | نعم | المحتوى الخاص محتاج كوكيز |
+| Spotify | — | نعم | مطابقة على يوتيوب بالعنوان والفنان |
+| SoundCloud | — | نعم | |
 
-أمثلة جاهزة في مجلد `examples/`: بوت أساسي، صورة بروفايل، بوت
-محمي، بوت موسيقى كامل، بوت إدارة جروبات، تخزين مع إذاعة، وبوت
-ميديا (تنزيل سوشيال وملصقات ومسابقات)، بوت نمو جروبات، وبوت تشغيل.
+## اللي فضل من الأساس
+
+- `Client` و`filters` من Kurigram زي ما هما.
+- `call_with_flood_wait` لانتظار FloodWait وإعادة المحاولة.
+- `explain_error` و`friendly_errors` أخطاء بالعربي أو الإنجليزي.
+- `Keyboard` بانِي أزرار إنلاين.
+- `mgngram doctor/check/update-check` فحص توافق Kurigram المثبّت
+  على تاج معروف من الريبو الرسمي.
+
+مثال بوت كامل في [examples/downloader_bot.py](examples/downloader_bot.py)،
+وخطة المكتبة في [docs/ROADMAP.md](docs/ROADMAP.md)، وطريقة تحديث
+Kurigram في [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
 ## English summary
 
-MGNGRAM is an Arabic-first Telegram bot framework built on
-[Kurigram](https://github.com/kurigram-org/kurigram), the actively
-maintained Pyrogram fork (MTProto). Kurigram is the connection
-engine; MGNGRAM adds the tested layer bot builders need: upstream
-compatibility checks and helpers, spam protection, flood-wait aware
-retries, media/music tooling with drawn song cards, group management,
-persistent storage (SQLite/Redis/Postgres), Arabic/English i18n, safe
-broadcast, FSM, middleware, plugins and project scaffolding.
-Distribution is GitHub only, by decision: there is no PyPI package.
-Kurigram is pinned to its official repository at tag **v2.2.28**.
+MGNGRAM is an easy media-download library on top of
+[Kurigram](https://github.com/kurigram-org/kurigram) (MTProto):
+YouTube, YouTube Live, TikTok, Facebook, Instagram, Spotify and
+SoundCloud behind one `Downloader` API, plus one-call Telegram
+sending with progress. Spotify tracks are matched on YouTube by
+title and artist. Distribution is GitHub only, by decision; there
+is no PyPI package. Kurigram is pinned to its official repository
+at tag **v2.2.28**.
 
 ## الترخيص والفضل
 
 MGNGRAM مرخّصة تحت [LGPL-3.0-or-later](LICENSE)، نفس ترخيص
-Kurigram اللي بتعتمد عليها. MGNGRAM مبنية على Kurigram، وKurigram
-مبنية على Pyrogram، ونسبة المكونات الخارجية في [NOTICE](NOTICE).
-المشروع غير تابع لتيليجرام ولا لفريق Kurigram.
+Kurigram اللي بتعتمد عليها. نسبة المكونات الخارجية في
+[NOTICE](NOTICE). المشروع غير تابع لتيليجرام ولا لفريق Kurigram
+ولا لأي منصة تحميل.

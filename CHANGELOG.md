@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0 - 2026-12-08
+
+Complete pivot by the owner's decision: MGNGRAM is now a media
+download library on top of Kurigram. All previous bot-framework
+features (group management, growth, ops, games, cards, storage,
+i18n, FSM, middleware, plugins, scaffolding) are removed.
+
+- `Downloader`: one API for YouTube, YouTube Live (record by
+  duration or from start), TikTok, Facebook, Instagram, Spotify
+  (matched on YouTube by title/artist, playlists included) and
+  SoundCloud. Probe metadata, quality presets, audio-only,
+  progress callbacks, cookies file support.
+- Telegram integration: `send_download` downloads and replies with
+  the right media type, caption and throttled progress edits
+  (MESSAGE_NOT_MODIFIED swallowed); `send_result` for ready files.
+- Kept foundation: Kurigram Client/filters re-exports, flood-wait
+  retries, Arabic/English error explanations, inline Keyboard,
+  profile-photo compat, upstream surface/update checks.
+- CLI: `mgngram download`, `mgngram probe`, doctor/check/update-check.
+- Example: `examples/downloader_bot.py`.
+
 ## 0.9.1 - 2026-12-08
 
 - Fix: after a passed captcha the welcome now goes through the full
