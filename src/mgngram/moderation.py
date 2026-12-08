@@ -396,6 +396,7 @@ def register_group_commands(app: Any, guard: GroupGuard) -> None:
             await message.reply("الاستخدام: /setrules نص القوانين")
             return
         manager.settings(message.chat.id).rules_text = parts[1]
+        manager.save_settings(message.chat.id)
         await message.reply("اتحفظت القوانين.")
 
     @app.on_message(filters.command(["setwelcome"]) & filters.group)
@@ -407,6 +408,7 @@ def register_group_commands(app: Any, guard: GroupGuard) -> None:
             await message.reply("الاستخدام: /setwelcome نص الترحيب وفيه {name} و {chat}")
             return
         manager.settings(message.chat.id).welcome_text = parts[1]
+        manager.save_settings(message.chat.id)
         await message.reply("اتحفظ نص الترحيب.")
 
     @app.on_message(filters.command(["captcha"]) & filters.group)
@@ -416,6 +418,7 @@ def register_group_commands(app: Any, guard: GroupGuard) -> None:
         arg = (message.command[1].lower() if message.command and len(message.command) > 1 else "")
         settings = manager.settings(message.chat.id)
         settings.captcha_enabled = arg in {"on", "تشغيل"}
+        manager.save_settings(message.chat.id)
         await message.reply(
             "الكابتشا اشتغلت للأعضاء الجداد." if settings.captcha_enabled else "الكابتشا اتقفلت."
         )
@@ -427,6 +430,7 @@ def register_group_commands(app: Any, guard: GroupGuard) -> None:
         arg = (message.command[1].lower() if message.command and len(message.command) > 1 else "")
         settings = manager.settings(message.chat.id)
         settings.anti_link = arg in {"on", "تشغيل"}
+        manager.save_settings(message.chat.id)
         await message.reply(
             "منع الروابط اشتغل." if settings.anti_link else "منع الروابط اتقفل."
         )

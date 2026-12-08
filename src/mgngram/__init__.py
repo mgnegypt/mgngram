@@ -7,8 +7,9 @@ flood-wait aware retries, per-user/chat rate limiting with spam
 protection, plain-language Arabic/English errors, TTL user/photo
 caches, keyboard building, YouTube search/download, drawn song
 cards, per-chat play queues with button controls, and group
-management (welcome, captcha, anti-link, warns, filters, notes).
-Later releases add storage and Arabic-first tooling.
+management (welcome, captcha, anti-link, warns, filters, notes),
+persistent storage (SQLite/Redis/Postgres), Arabic/English i18n,
+and safe broadcast. Later releases add Arabic-first tooling.
 
 ``Client`` and ``filters`` are re-exported lazily so ``import mgngram``
 stays cheap and never fails just because Kurigram is not installed yet.
@@ -18,11 +19,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from .broadcast import BroadcastReport, broadcast
 from .cache import TTLCache, UserCache
 from .cards import TEMPLATES, FontPaths, SongCard, render_song_card
 from .compat import download_profile_photo, get_profile_photo_file_id
 from .errors import ExplainedError, explain_error, friendly_errors
 from .groups import CaptchaChallenge, GroupManager, GroupSettings, WarnResult, contains_link
+from .i18n import COMMAND_ALIASES, LanguageStore, Translator, commands_for, detect_language
 from .keyboard import Keyboard
 from .media import (
     Track,
@@ -59,6 +62,14 @@ from .queue import (
 )
 from .ratelimit import GuardDecision, RateLimiter, SpamGuard, protect
 from .retry import call_with_flood_wait, flood_wait_seconds
+from .storage import (
+    MemoryStorage,
+    PostgresStorage,
+    RedisStorage,
+    SettingsStore,
+    SQLiteStorage,
+    Storage,
+)
 from .surface import (
     REMOVED_SYMBOLS,
     REQUIRED_SYMBOLS,
@@ -76,7 +87,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "REMOVED_SYMBOLS",
@@ -146,6 +157,19 @@ __all__ = [
     "register_group_commands",
     "unban_user",
     "unmute_user",
+    "COMMAND_ALIASES",
+    "BroadcastReport",
+    "LanguageStore",
+    "MemoryStorage",
+    "PostgresStorage",
+    "RedisStorage",
+    "SettingsStore",
+    "SQLiteStorage",
+    "Storage",
+    "Translator",
+    "broadcast",
+    "commands_for",
+    "detect_language",
 ]
 
 

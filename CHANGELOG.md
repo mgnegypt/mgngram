@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 - 2026-12-08
+
+Phase 4: storage, languages and broadcast, verified against the same
+Kurigram v2.2.28 pin.
+
+- Storage backends behind one interface: `MemoryStorage`,
+  `SQLiteStorage` (stdlib), `RedisStorage` and `PostgresStorage`
+  (optional `mgngram[storage]` extra, injectable clients), plus
+  `SettingsStore` for user/chat settings dicts.
+- `GroupManager(storage=...)`: group settings, filters, notes and
+  warns now persist across restarts; moderation commands save their
+  setting changes automatically.
+- `Translator` with a built-in Arabic/English catalog, custom key
+  registration and safe fallbacks; `COMMAND_ALIASES`/`commands_for`
+  for bilingual command names; `LanguageStore` per user/chat with
+  Telegram language detection.
+- `broadcast`: de-duplicated, rate-capped, flood-wait aware sending
+  with a sent/blocked/failed delivery report.
+- `examples/storage_broadcast.py`: persistent group bot with /lang
+  and admin /broadcast.
+
 ## 0.4.0 - 2026-12-08
 
 Phase 3: group management, verified against the same Kurigram

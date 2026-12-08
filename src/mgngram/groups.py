@@ -45,6 +45,7 @@ class GroupSettings:
     warn_action: str = "mute"  # "mute" or "ban" when the limit is hit
     mute_seconds: int = 3600
     rules_text: str = ""
+    language: str = "ar"
     filters: dict[str, str] = field(default_factory=dict)  # keyword -> reply
     notes: dict[str, str] = field(default_factory=dict)  # name -> text
 
@@ -77,7 +78,12 @@ class CaptchaChallenge:
 
 
 class GroupManager:
-    """Settings, warns and captchas for every chat the bot serves."""
+    """Settings, warns and captchas for every chat the bot serves.
+
+    Pass a ``storage`` backend (see ``mgngram.storage``) and settings
+    plus warns survive restarts. Captchas are short-lived by design
+    and stay in memory.
+    """
 
     def __init__(
         self,
@@ -85,8 +91,10 @@ class GroupManager:
         defaults: GroupSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
         rng: random.Random | None = None,
+        storage: Any = None,
     ) -> None:
         self._defaults = defaults or GroupSettings()
+        self._storage = storage
         self._settings: dict[Any, GroupSettings] = {}
         self._warns: dict[tuple[Any, Any], list[str]] = {}
         self._captchas: dict[tuple[Any, Any], CaptchaChallenge] = {}
@@ -99,9 +107,42 @@ class GroupManager:
         with self._lock:
             if chat_id not in self._settings:
                 import copy
+                import dataclasses
 
-                self._settings[chat_id] = copy.deepcopy(self._defaults)
+                settings = copy.deepcopy(self._defaults)
+                if self._storage is not None:
+                    saved = self._storage.get("group_settings", str(chat_id))
+                    if isinstance(saved, dict):
+                        known = {f.name for f in dataclasses.fields(GroupSettings)}
+                        for key, value in saved.items():
+                            if key in known:
+                                setattr(settings, key, value)
+                    saved_warns = self._storage.get("group_warns", str(chat_id))
+                    if isinstance(saved_warns, dict):
+                        for user_id, reasons in saved_warns.items():
+                            self._warns[(chat_id, _restore_id(user_id))] = list(reasons)
+                self._settings[chat_id] = settings
             return self._settings[chat_id]
+
+    def save_settings(self, chat_id: Any) -> None:
+        """Persist a chat's settings (call after direct field edits)."""
+        if self._storage is None:
+            return
+        import dataclasses
+
+        self._storage.set(
+            "group_settings", str(chat_id), dataclasses.asdict(self.settings(chat_id))
+        )
+
+    def _save_warns(self, chat_id: Any) -> None:
+        if self._storage is None:
+            return
+        saved = {
+            str(user_id): reasons
+            for (chat, user_id), reasons in self._warns.items()
+            if chat == chat_id and reasons
+        }
+        self._storage.set("group_warns", str(chat_id), saved)
 
     # -- warns --------------------------------------------------------
     def add_warn(self, chat_id: Any, user_id: Any, reason: str = "") -> WarnResult:
@@ -113,21 +154,29 @@ class GroupManager:
             action = settings.warn_action if count >= settings.warn_limit else None
             if action:
                 reasons.clear()
-            return WarnResult(count=count, limit=settings.warn_limit, action=action)
+            result = WarnResult(count=count, limit=settings.warn_limit, action=action)
+        self._save_warns(chat_id)
+        return result
 
     def remove_warn(self, chat_id: Any, user_id: Any) -> int:
+        self.settings(chat_id)  # ensure persisted warns are loaded
         with self._lock:
             reasons = self._warns.get((chat_id, user_id), [])
             if reasons:
                 reasons.pop()
-            return len(reasons)
+            count = len(reasons)
+        self._save_warns(chat_id)
+        return count
 
     def warn_count(self, chat_id: Any, user_id: Any) -> int:
+        self.settings(chat_id)  # ensure persisted warns are loaded
         return len(self._warns.get((chat_id, user_id), []))
 
     def reset_warns(self, chat_id: Any, user_id: Any) -> None:
+        self.settings(chat_id)
         with self._lock:
             self._warns.pop((chat_id, user_id), None)
+        self._save_warns(chat_id)
 
     # -- content checks -------------------------------------------------
     def check_message(self, chat_id: Any, text: str | None) -> str | None:
@@ -152,18 +201,26 @@ class GroupManager:
     # -- filters and notes ---------------------------------------------
     def add_filter(self, chat_id: Any, keyword: str, reply: str) -> None:
         self.settings(chat_id).filters[keyword.strip().lower()] = reply
+        self.save_settings(chat_id)
 
     def remove_filter(self, chat_id: Any, keyword: str) -> bool:
-        return self.settings(chat_id).filters.pop(keyword.strip().lower(), None) is not None
+        removed = self.settings(chat_id).filters.pop(keyword.strip().lower(), None) is not None
+        if removed:
+            self.save_settings(chat_id)
+        return removed
 
     def set_note(self, chat_id: Any, name: str, text: str) -> None:
         self.settings(chat_id).notes[name.strip().lower()] = text
+        self.save_settings(chat_id)
 
     def get_note(self, chat_id: Any, name: str) -> str | None:
         return self.settings(chat_id).notes.get(name.strip().lower())
 
     def delete_note(self, chat_id: Any, name: str) -> bool:
-        return self.settings(chat_id).notes.pop(name.strip().lower(), None) is not None
+        removed = self.settings(chat_id).notes.pop(name.strip().lower(), None) is not None
+        if removed:
+            self.save_settings(chat_id)
+        return removed
 
     def note_names(self, chat_id: Any) -> list[str]:
         return sorted(self.settings(chat_id).notes)
@@ -228,3 +285,11 @@ class GroupManager:
             for challenge in expired:
                 del self._captchas[(challenge.chat_id, challenge.user_id)]
             return expired
+
+
+def _restore_id(value: str) -> Any:
+    """Storage keys are strings; numeric Telegram ids come back as int."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
