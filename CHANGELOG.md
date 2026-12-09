@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.2 - 2026-12-09
+
+- PO Token provider support: with `YOUTUBE_POT_PROVIDER_URL`
+  set (bgutil-ytdlp-pot-provider server, default
+  http://127.0.0.1:4416), yt-dlp runs with the Node JS runtime,
+  the `ejs:github` remote component, player clients
+  web/android_vr/tv_downgraded and the bgutil HTTP provider -
+  the confirmed fix for YouTube's bot wall on datacenter IPs.
+  yt-dlp also retries other player clients on bot-wall errors,
+  not only 403.
+
 ## 1.3.1 - 2026-12-09
 
 - YouTube via pytubefix now rotates Innertube clients

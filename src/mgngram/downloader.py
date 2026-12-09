@@ -28,6 +28,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -234,6 +235,19 @@ class Downloader:
         }
         if self.cookies_file:
             options["cookiefile"] = self.cookies_file
+        pot_url = os.environ.get("YOUTUBE_POT_PROVIDER_URL")
+        if pot_url:
+            # bgutil PO Token provider (datacenter-IP bot wall):
+            # the yt-dlp plugin fetches tokens from this server.
+            # Node JS runtime + EJS remote component are what
+            # current yt-dlp needs to solve YouTube challenges.
+            options["remote_components"] = ["ejs:github"]
+            options["extractor_args"] = {
+                "youtube": {
+                    "player_client": ["web", "android_vr", "tv_downgraded"]
+                },
+                "youtubepot-bgutilhttp": {"base_url": [pot_url]},
+            }
         options.update(extra)
         return options
 
@@ -727,7 +741,12 @@ class Downloader:
         for client in clients:
             attempt = dict(options)
             if client:
-                attempt["extractor_args"] = {"youtube": {"player_client": client}}
+                extractor_args = {
+                    key: dict(value)
+                    for key, value in (options.get("extractor_args") or {}).items()
+                }
+                extractor_args["youtube"] = {"player_client": client}
+                attempt["extractor_args"] = extractor_args
             try:
                 with self._ydl_factory(attempt) as ydl:
                     info = ydl.extract_info(target, download=True)
@@ -736,8 +755,15 @@ class Downloader:
                     return info, ydl.prepare_filename(info)
             except Exception as error:
                 last_error = error
-                if "403" not in str(error) and "Forbidden" not in str(error):
+                message = str(error)
+                if not any(
+                    marker in message
+                    for marker in ("403", "Forbidden", "not a bot")
+                ):
                     raise
+                logger.warning(
+                    "yt-dlp client %s failed: %s", client, message[:200]
+                )
         assert last_error is not None
         raise last_error
 
