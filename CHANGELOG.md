@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 - 2026-12-09
+
+- YouTube downloads and probes now go through pytubefix first
+  (new `media` extra dependency), so YouTube keeps working where
+  yt-dlp hits the bot wall; any pytubefix failure falls back to
+  yt-dlp automatically. Audio takes the best default-track stream
+  (m4a preferred, cover still embedded); video takes the highest
+  progressive stream that reaches the requested quality, otherwise
+  the best adaptive video merged with audio by ffmpeg. Live
+  recording stays on yt-dlp. Spotify matching searches YouTube
+  through pytubefix `Search` first, with the yt-dlp `ytsearch1`
+  match as fallback. `Downloader` accepts injectable
+  `youtube_factory`/`search_factory` for tests.
+
 ## 1.2.0 - 2026-12-09
 
 - Views and likes: `MediaInfo` and `DownloadResult` carry
