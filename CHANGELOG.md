@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.4 - 2026-12-09
+
+- Fix yt-dlp UnboundLocalError (new_player_ytcfg) when cookies were
+  combined with forced player_client list: with cookies the default
+  web client is used, and an extractor crash retries plain options.
+
 ## 1.3.3 - 2026-12-09
 
 - Removed the interactive pytubefix PO-token path: clients

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -600,6 +601,61 @@ class ForbiddenFallbackTests(unittest.TestCase):
             self.assertEqual(
                 attempts[1], {"youtube": {"player_client": ["android_vr"]}}
             )
+
+
+class CookiesPlayerClientTests(unittest.TestCase):
+    def test_cookies_no_forced_player_client(self) -> None:
+        import os
+        from unittest import mock
+
+        seen = []
+
+        class RecordingYDL(FakeYDL):
+            def extract_info(self, target, download=True):
+                seen.append(self.options)
+                return super().extract_info(target, download=download)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cookies = pathlib.Path(tmp) / "cookies.txt"
+            cookies.write_text("# Netscape HTTP Cookie File\n")
+            with mock.patch.dict(
+                os.environ,
+                {"YOUTUBE_POT_PROVIDER_URL": "http://127.0.0.1:4416"},
+            ):
+                downloader = Downloader(
+                    tmp, cookies_file=str(cookies),
+                    ydl_factory=RecordingYDL,
+                    youtube_factory=failing_youtube,
+                )
+                result = downloader.download("https://youtu.be/abc")
+            self.assertTrue(result.path.exists())
+            self.assertEqual(seen[0]["cookiefile"], str(cookies))
+            self.assertNotIn(
+                "youtube", seen[0].get("extractor_args") or {}
+            )
+            self.assertIn(
+                "youtubepot-bgutilhttp", seen[0]["extractor_args"]
+            )
+
+    def test_unbound_local_retries_plain(self) -> None:
+        attempts = []
+
+        class CrashYDL(FakeYDL):
+            def extract_info(self, target, download=True):
+                attempts.append(self.options)
+                if len(attempts) == 1:
+                    raise UnboundLocalError(
+                        "cannot access local variable 'new_player_ytcfg'"
+                    )
+                return super().extract_info(target, download=download)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = Downloader(tmp, ydl_factory=CrashYDL,
+                                    youtube_factory=failing_youtube)
+            result = downloader.download("https://youtu.be/abc")
+            self.assertTrue(result.path.exists())
+            self.assertEqual(len(attempts), 2)
+            self.assertNotIn("extractor_args", attempts[1])
 
 
 class ExplainDownloadErrorTests(unittest.TestCase):

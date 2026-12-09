@@ -247,12 +247,19 @@ class Downloader:
             # Node JS runtime + EJS remote component are what
             # current yt-dlp needs to solve YouTube challenges.
             options["remote_components"] = ["ejs:github"]
-            options["extractor_args"] = {
-                "youtube": {
-                    "player_client": ["web", "android_vr", "tv_downgraded"]
-                },
+            extractor_args: dict[str, Any] = {
                 "youtubepot-bgutilhttp": {"base_url": [pot_url]},
             }
+            if not self.cookies_file:
+                # Forcing a player_client list together with cookies
+                # crashes yt-dlp's youtube extractor
+                # (UnboundLocalError: new_player_ytcfg). With cookies
+                # the default web client is the authenticated one,
+                # so leave player_client unset and let it use them.
+                extractor_args["youtube"] = {
+                    "player_client": ["web", "android_vr", "tv_downgraded"]
+                }
+            options["extractor_args"] = extractor_args
         options.update(extra)
         return options
 
@@ -768,6 +775,22 @@ class Downloader:
             except Exception as error:
                 last_error = error
                 message = str(error)
+                if isinstance(error, UnboundLocalError):
+                    # yt-dlp extractor crash from the forced
+                    # player_client combination: retry once with
+                    # plain options (cookies only, no extractor_args).
+                    logger.warning(
+                        "yt-dlp extractor crash (%s), retrying plain",
+                        message[:200],
+                    )
+                    plain = dict(options)
+                    plain.pop("extractor_args", None)
+                    plain.pop("remote_components", None)
+                    with self._ydl_factory(plain) as ydl:
+                        info = ydl.extract_info(target, download=True)
+                        if info.get("entries"):
+                            info = info["entries"][0]
+                        return info, ydl.prepare_filename(info)
                 if not any(
                     marker in message
                     for marker in ("403", "Forbidden", "not a bot")
