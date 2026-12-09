@@ -60,6 +60,7 @@ class MediaInfo:
     thumbnail: str = ""
     is_live: bool = False
     view_count: int | None = None
+    like_count: int | None = None
     formats: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -73,6 +74,8 @@ class DownloadResult:
     thumbnail: str = ""
     is_live: bool = False
     audio: bool = False
+    view_count: int | None = None
+    like_count: int | None = None
 
 
 @dataclass
@@ -250,6 +253,7 @@ class Downloader:
             thumbnail=str(info.get("thumbnail") or ""),
             is_live=bool(info.get("is_live")),
             view_count=info.get("view_count"),
+            like_count=info.get("like_count"),
             formats=formats,
         )
 
@@ -323,6 +327,8 @@ class Downloader:
             thumbnail=thumbnail,
             is_live=bool(info.get("is_live")),
             audio=audio,
+            view_count=info.get("view_count"),
+            like_count=info.get("like_count"),
         )
 
     def _extract_with_fallbacks(
@@ -449,6 +455,17 @@ def _to_progress(data: dict[str, Any]) -> Progress:
         speed=data.get("speed"),
         eta=data.get("eta"),
     )
+
+
+def format_count(count: int | None) -> str:
+    """Compact count: 950, 12.3K, 4.5M."""
+    if count is None:
+        return ""
+    if count < 1000:
+        return str(count)
+    if count < 1_000_000:
+        return f"{count / 1000:.1f}K".replace(".0K", "K")
+    return f"{count / 1_000_000:.1f}M".replace(".0M", "M")
 
 
 def format_duration(seconds: int | None) -> str:

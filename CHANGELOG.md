@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 - 2026-12-09
+
+- Views and likes: `MediaInfo` and `DownloadResult` carry
+  `view_count` and `like_count`; Telegram captions show them
+  compactly (المشاهدات 1.2M · اللايكات 45.7K) via `format_count`.
+
 ## 1.1.1 - 2026-12-08
 
 - YouTube 403 during download retries through other player clients

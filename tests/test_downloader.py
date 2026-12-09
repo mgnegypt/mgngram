@@ -12,6 +12,7 @@ from mgngram import (
     Downloader,
     detect_platform,
     explain_error,
+    format_count,
     format_duration,
     send_download,
 )
@@ -41,6 +42,8 @@ class FakeYDL:
             "duration": 125,
             "thumbnail": "https://example.com/t.jpg",
             "is_live": "live" in target,
+            "view_count": 1234567,
+            "like_count": 45678,
             "formats": [{"format_id": "22", "ext": "mp4", "height": 720}],
         }
         if download:
@@ -87,6 +90,12 @@ class PlatformTests(unittest.TestCase):
         }
         for url, expected in cases.items():
             self.assertEqual(detect_platform(url), expected, url)
+
+    def test_format_count(self) -> None:
+        self.assertEqual(format_count(950), "950")
+        self.assertEqual(format_count(12300), "12.3K")
+        self.assertEqual(format_count(4500000), "4.5M")
+        self.assertEqual(format_count(None), "")
 
     def test_format_duration(self) -> None:
         self.assertEqual(format_duration(125), "2:05")
@@ -276,7 +285,10 @@ class TelegramSendTests(unittest.IsolatedAsyncioTestCase):
                 downloader=downloader,
             )
             self.assertEqual(len(client.videos), 1)
-            self.assertIn("عنوان الفيديو", client.videos[0][2]["caption"])
+            caption = client.videos[0][2]["caption"]
+            self.assertIn("عنوان الفيديو", caption)
+            self.assertIn("المشاهدات 1.2M", caption)
+            self.assertIn("اللايكات 45.7K", caption)
             self.assertTrue(result.path.exists())
 
 

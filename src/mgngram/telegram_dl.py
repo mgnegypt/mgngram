@@ -19,7 +19,13 @@ import logging
 import time
 from typing import Any
 
-from .downloader import Downloader, DownloadResult, Progress, format_duration
+from .downloader import (
+    Downloader,
+    DownloadResult,
+    Progress,
+    format_count,
+    format_duration,
+)
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +35,24 @@ _AUDIO_EXTS = {".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac"}
 
 def _caption(result: DownloadResult) -> str:
     lines = [result.title] if result.title else []
+    stats = " · ".join(
+        part
+        for part in [
+            f"المشاهدات {format_count(result.view_count)}"
+            if result.view_count is not None
+            else "",
+            f"اللايكات {format_count(result.like_count)}"
+            if result.like_count is not None
+            else "",
+        ]
+        if part
+    )
     meta = " · ".join(
         part
         for part in [
             result.uploader,
             format_duration(result.duration),
+            stats,
             result.platform,
         ]
         if part

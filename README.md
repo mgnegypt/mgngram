@@ -27,7 +27,7 @@ Kurigram هي محرك MTProto. MGNGRAM طبقة تحميل خفيفة فوقه:
 التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
 
 ```bash
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.1.1"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.2.0"
 ```
 
 ## الاستخدام
@@ -68,7 +68,7 @@ app.run()
 ```
 
 `send_download` بينزّل ويبعت الملف بالنوع الصح (فيديو/صوت/مستند)
-مع كابشن فيه العنوان والناشر والمدة، وبيعرض تقدم التحميل في رسالة
+مع كابشن فيه العنوان والناشر والمدة والمشاهدات واللايكات، وبيعرض تقدم التحميل في رسالة
 حالة بتتعدل كل شوية.
 
 ### يوتيوب لايف

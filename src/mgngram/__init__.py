@@ -31,6 +31,7 @@ from .downloader import (
     MediaInfo,
     Progress,
     detect_platform,
+    format_count,
     format_duration,
 )
 from .errors import ExplainedError, explain_error, friendly_errors
@@ -54,7 +55,7 @@ from .upstream import (
     check_upstream,
 )
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 __all__ = [
     "QUALITIES",
@@ -85,6 +86,7 @@ __all__ = [
     "explain_error",
     "filters",
     "flood_wait_seconds",
+    "format_count",
     "format_duration",
     "friendly_errors",
     "get_profile_photo_file_id",
