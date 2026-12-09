@@ -14,16 +14,20 @@ YouTube by title and artist and downloaded as audio, the same
 approach spotDL uses. YouTube Live streams can be recorded for a
 fixed duration or from the start while they are live.
 
-YouTube (not live) goes through pytubefix first: its Innertube
-clients are not stopped by the bot wall that blocks yt-dlp on some
-networks. Any pytubefix failure falls back to yt-dlp, which also
+YouTube (not live) goes through pytubefix first, rotating several
+Innertube clients (datacenter IPs can get the bot wall on one
+client while another passes), with a PO token for the clients
+that require one. Every client failure is logged with its reason.
+Only after all clients fail does yt-dlp take over, which also
 handles every other platform and live recording.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -45,6 +49,22 @@ PLATFORMS: dict[str, tuple[str, ...]] = {
 }
 SUPPORTED_PLATFORMS = tuple(PLATFORMS)
 QUALITIES = ("best", "1080", "720", "480", "360", "audio")
+
+logger = logging.getLogger(__name__)
+
+# pytubefix Innertube clients tried in order for YouTube, with
+# whether that client requires a PO token (verified against
+# pytubefix 11.4.0 innertube client definitions). The default
+# VISION_OS client alone is not enough on datacenter IPs: the bot
+# wall answers per client, so rotation is the root fix.
+YOUTUBE_CLIENTS: tuple[tuple[str, bool], ...] = (
+    ("ANDROID_VR", False),
+    ("IOS", False),
+    ("TV", False),
+    ("WEB_SAFARI", True),
+    ("ANDROID", True),
+    ("MWEB", True),
+)
 
 
 def detect_platform(url: str) -> str | None:
@@ -110,7 +130,10 @@ def _default_ydl_factory(options: dict[str, Any]) -> Any:
 
 
 def _default_youtube_factory(
-    url: str, on_progress_callback: Callable[..., None] | None = None
+    url: str,
+    on_progress_callback: Callable[..., None] | None = None,
+    client: str = "ANDROID_VR",
+    use_po_token: bool = False,
 ) -> Any:
     try:
         from pytubefix import YouTube
@@ -119,10 +142,17 @@ def _default_youtube_factory(
             "pytubefix is not installed. Install the media extra: "
             "pip install mgngram[media]"
         ) from error
-    return YouTube(url, on_progress_callback=on_progress_callback)
+    return YouTube(
+        url,
+        client=client,
+        on_progress_callback=on_progress_callback,
+        use_po_token=use_po_token,
+    )
 
 
-def _default_search_factory(query: str) -> Any:
+def _default_search_factory(
+    query: str, client: str = "ANDROID_VR", use_po_token: bool = False
+) -> Any:
     try:
         from pytubefix import Search
     except ImportError as error:
@@ -130,7 +160,7 @@ def _default_search_factory(query: str) -> Any:
             "pytubefix is not installed. Install the media extra: "
             "pip install mgngram[media]"
         ) from error
-    return Search(query)
+    return Search(query, client=client, use_po_token=use_po_token)
 
 
 def _format_selector(quality: str, audio: bool) -> str:
@@ -263,10 +293,11 @@ class Downloader:
                 uploader=artist, thumbnail=thumbnail,
             )
         if platform == "youtube" and "/live/" not in urlparse(url).path:
-            try:
-                return self._probe_pytubefix(url)
-            except Exception:
-                pass  # yt-dlp below is the fallback engine
+            result = self._with_youtube_clients(
+                lambda yt: self._probe_pytubefix(yt, url), url=url
+            )
+            if result is not None:
+                return result
         with self._ydl_factory(self._options()) as ydl:
             info = ydl.extract_info(url, download=False)
         return self._to_info(platform, url, info)
@@ -300,8 +331,7 @@ class Downloader:
         )
 
     # -- pytubefix engine (YouTube first, yt-dlp fallback) -------------
-    def _probe_pytubefix(self, url: str) -> MediaInfo:
-        yt = self._youtube_factory(url)
+    def _probe_pytubefix(self, yt: Any, url: str) -> MediaInfo:
         meta = _youtube_metadata(yt)
         formats = [
             {
@@ -491,12 +521,87 @@ class Downloader:
             raise RuntimeError("ffmpeg merge produced no file.")
         return output
 
-    def _search_youtube(self, query: str) -> Any:
-        """First pytubefix Search video for a query (Spotify match)."""
-        videos = self._search_factory(query).videos
-        if not videos:
-            raise RuntimeError(f"No YouTube match for {query!r}.")
-        return videos[0]
+
+    # -- Innertube client rotation -----------------------------------
+    def _factory_accepts(self, factory: Callable[..., Any], name: str) -> bool:
+        try:
+            params = inspect.signature(factory).parameters
+        except (TypeError, ValueError):
+            return False
+        return name in params or any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in params.values()
+        )
+
+    def _make_youtube(
+        self, url: str, client: str, use_po_token: bool,
+        callback: Callable[..., None] | None,
+    ) -> Any:
+        kwargs: dict[str, Any] = {"on_progress_callback": callback}
+        if self._factory_accepts(self._youtube_factory, "client"):
+            kwargs["client"] = client
+            kwargs["use_po_token"] = use_po_token
+        return self._youtube_factory(url, **kwargs)
+
+    def _with_youtube_clients(
+        self,
+        attempt: Callable[[Any], Any],
+        *,
+        url: str,
+        callback: Callable[..., None] | None = None,
+    ) -> Any:
+        """Run ``attempt(yt)`` per Innertube client until one works.
+
+        Each failure is logged with client name and reason; returns
+        None only after every client failed (caller falls back).
+        Injected factories without a ``client`` parameter (tests)
+        get exactly one attempt, as before.
+        """
+        rotates = self._factory_accepts(self._youtube_factory, "client")
+        clients = YOUTUBE_CLIENTS if rotates else YOUTUBE_CLIENTS[:1]
+        for client, use_po_token in clients:
+            try:
+                yt = self._make_youtube(url, client, use_po_token, callback)
+                return attempt(yt)
+            except Exception as error:
+                logger.warning(
+                    "pytubefix client %s failed for %s: %s: %s",
+                    client, url, type(error).__name__, error,
+                )
+        logger.warning(
+            "pytubefix: all %d clients failed for %s, "
+            "falling back to yt-dlp",
+            len(clients), url,
+        )
+        return None
+
+    def _search_youtube_clients(
+        self, query: str, attempt: Callable[[Any], Any]
+    ) -> Any:
+        """Spotify match: Search + download per Innertube client."""
+        rotates = self._factory_accepts(self._search_factory, "client")
+        clients = YOUTUBE_CLIENTS if rotates else YOUTUBE_CLIENTS[:1]
+        for client, use_po_token in clients:
+            try:
+                kwargs: dict[str, Any] = {}
+                if rotates:
+                    kwargs = {"client": client, "use_po_token": use_po_token}
+                videos = self._search_factory(query, **kwargs).videos
+                if not videos:
+                    raise RuntimeError(f"No YouTube match for {query!r}.")
+                return attempt(videos[0])
+            except Exception as error:
+                logger.warning(
+                    "pytubefix search client %s failed for %r: %s: %s",
+                    client, query, type(error).__name__, error,
+                )
+        logger.warning(
+            "pytubefix search: all %d clients failed for %r, "
+            "falling back to yt-dlp",
+            len(clients), query,
+        )
+        return None
+
 
     # -- download --------------------------------------------------------
     def download(
@@ -532,38 +637,40 @@ class Downloader:
             spotify_title, spotify_artist, spotify_thumb = self._spotify_track(url)
             query = f"{spotify_title} {spotify_artist}".strip()
             target = f"ytsearch1:{query}"
-            try:
-                return self._download_pytubefix(
-                    self._search_youtube(query),
+            result = self._search_youtube_clients(
+                query,
+                lambda yt: self._download_pytubefix(
+                    yt,
                     platform=platform, quality="audio", audio=True,
                     embed_cover=embed_cover, on_progress=on_progress,
                     title_override=spotify_title,
                     uploader_override=spotify_artist,
                     thumbnail_override=spotify_thumb,
-                )
-            except Exception:
-                pass  # yt-dlp ytsearch1 below is the fallback
+                ),
+            )
+            if result is not None:
+                return result
         elif (
             platform == "youtube"
             and not live_duration
             and not live_from_start
             and "/live/" not in urlparse(url).path
         ):
-            try:
-                callback = (
-                    _progress_adapter(on_progress)
-                    if on_progress is not None
-                    else None
-                )
-                yt = self._youtube_factory(
-                    url, on_progress_callback=callback
-                )
-                return self._download_pytubefix(
+            callback = (
+                _progress_adapter(on_progress)
+                if on_progress is not None
+                else None
+            )
+            result = self._with_youtube_clients(
+                lambda yt: self._download_pytubefix(
                     yt, platform=platform, quality=quality, audio=audio,
                     embed_cover=embed_cover, on_progress=on_progress,
-                )
-            except Exception:
-                pass  # yt-dlp below is the fallback engine
+                ),
+                url=url,
+                callback=callback,
+            )
+            if result is not None:
+                return result
 
         options = self._options(format=_format_selector(quality, audio))
         if live_from_start:
@@ -615,7 +722,7 @@ class Downloader:
         """
         clients: list[list[str] | None] = [None]
         if platform == "youtube":
-            clients += [["android"], ["ios"], ["web_safari"], ["tv"]]
+            clients += [["android_vr"], ["ios"], ["tv"], ["web_safari"], ["android"], ["mweb"]]
         last_error: Exception | None = None
         for client in clients:
             attempt = dict(options)
@@ -686,19 +793,19 @@ class Downloader:
         results = []
         for query in self.spotify_playlist_tracks(url)[:limit]:
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                results.append(
-                    self._download_pytubefix(
-                        self._search_youtube(query),
-                        platform=platform, quality="audio", audio=True,
-                        embed_cover=bool(kwargs.get("embed_cover", True)),
-                        on_progress=kwargs.get("on_progress"),
-                        title_override=query,
-                    )
-                )
+            result = self._search_youtube_clients(
+                query,
+                lambda yt, query=query: self._download_pytubefix(
+                    yt,
+                    platform=platform, quality="audio", audio=True,
+                    embed_cover=bool(kwargs.get("embed_cover", True)),
+                    on_progress=kwargs.get("on_progress"),
+                    title_override=query,
+                ),
+            )
+            if result is not None:
+                results.append(result)
                 continue
-            except Exception:
-                pass  # yt-dlp ytsearch1 below is the fallback
             target = f"ytsearch1:{query}"
             options = self._options(format=_format_selector("audio", True))
             with self._ydl_factory(options) as ydl:

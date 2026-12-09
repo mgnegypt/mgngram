@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1 - 2026-12-09
+
+- YouTube via pytubefix now rotates Innertube clients
+  (ANDROID_VR, IOS, TV, WEB_SAFARI, ANDROID, MWEB) instead of
+  relying on the default VISION_OS client alone, which the bot
+  wall stops on datacenter IPs; clients that require a PO token
+  get `use_po_token=True`. Every client failure is logged with
+  its reason (previously silent), and yt-dlp only takes over
+  after all clients fail. The yt-dlp 403 retry list now starts
+  with `android_vr` too.
+
 ## 1.3.0 - 2026-12-09
 
 - YouTube downloads and probes now go through pytubefix first

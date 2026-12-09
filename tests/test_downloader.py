@@ -536,6 +536,51 @@ class PyTubeFixTests(unittest.TestCase):
             self.assertTrue(result.is_live)
             self.assertEqual(calls, [])
 
+    def test_client_rotation_until_one_works(self) -> None:
+        attempts = []
+
+        def rotating(url, on_progress_callback=None, client=None,
+                     use_po_token=False):
+            attempts.append((client, use_po_token))
+            if client in ("ANDROID_VR", "IOS"):
+                raise RuntimeError(f"bot wall on {client}")
+            return FakeYouTube(url, on_progress_callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self.make(tmp, youtube_factory=rotating)
+            with self.assertLogs("mgngram.downloader", level="WARNING") as logs:
+                result = downloader.download(
+                    "https://youtu.be/abc123", audio=True
+                )
+            self.assertEqual(result.path.read_bytes(), b"audio-m4a")
+            self.assertEqual(
+                attempts,
+                [("ANDROID_VR", False), ("IOS", False), ("TV", False)],
+            )
+            self.assertTrue(any("ANDROID_VR" in line for line in logs.output))
+            self.assertTrue(any("bot wall on IOS" in line for line in logs.output))
+
+    def test_all_clients_fail_logs_and_falls_back(self) -> None:
+        attempts = []
+
+        def always_fail(url, on_progress_callback=None, client=None,
+                        use_po_token=False):
+            attempts.append((client, use_po_token))
+            raise RuntimeError("Sign in to confirm you're not a bot")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self.make(tmp, youtube_factory=always_fail)
+            with self.assertLogs("mgngram.downloader", level="WARNING") as logs:
+                result = downloader.download("https://youtu.be/abc123")
+            self.assertTrue(result.path.exists())  # yt-dlp fallback
+            self.assertEqual(
+                attempts,
+                [("ANDROID_VR", False), ("IOS", False), ("TV", False),
+                 ("WEB_SAFARI", True), ("ANDROID", True), ("MWEB", True)],
+            )
+            self.assertTrue(any("all 6 clients failed" in line
+                                for line in logs.output))
+
 
 class ForbiddenFallbackTests(unittest.TestCase):
     def test_youtube_403_retries_other_client(self) -> None:
@@ -555,7 +600,7 @@ class ForbiddenFallbackTests(unittest.TestCase):
             self.assertTrue(result.path.exists())
             self.assertEqual(len(attempts), 2)
             self.assertEqual(
-                attempts[1], {"youtube": {"player_client": ["android"]}}
+                attempts[1], {"youtube": {"player_client": ["android_vr"]}}
             )
 
 
