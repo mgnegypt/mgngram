@@ -18,7 +18,7 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(len(info["pinned_commit"]), 40)
 
     def test_version(self) -> None:
-        self.assertEqual(mgngram.__version__, "1.3.2")
+        self.assertEqual(mgngram.__version__, "1.3.3")
 
 
 class KeyboardTests(unittest.TestCase):

@@ -539,9 +539,8 @@ class PyTubeFixTests(unittest.TestCase):
     def test_client_rotation_until_one_works(self) -> None:
         attempts = []
 
-        def rotating(url, on_progress_callback=None, client=None,
-                     use_po_token=False):
-            attempts.append((client, use_po_token))
+        def rotating(url, on_progress_callback=None, client=None):
+            attempts.append(client)
             if client in ("ANDROID_VR", "IOS"):
                 raise RuntimeError(f"bot wall on {client}")
             return FakeYouTube(url, on_progress_callback)
@@ -553,19 +552,16 @@ class PyTubeFixTests(unittest.TestCase):
                     "https://youtu.be/abc123", audio=True
                 )
             self.assertEqual(result.path.read_bytes(), b"audio-m4a")
-            self.assertEqual(
-                attempts,
-                [("ANDROID_VR", False), ("IOS", False), ("TV", False)],
-            )
+            self.assertEqual(attempts, ["ANDROID_VR", "IOS", "TV"])
+            self.assertEqual(result.engine, "pytubefix")
             self.assertTrue(any("ANDROID_VR" in line for line in logs.output))
             self.assertTrue(any("bot wall on IOS" in line for line in logs.output))
 
     def test_all_clients_fail_logs_and_falls_back(self) -> None:
         attempts = []
 
-        def always_fail(url, on_progress_callback=None, client=None,
-                        use_po_token=False):
-            attempts.append((client, use_po_token))
+        def always_fail(url, on_progress_callback=None, client=None):
+            attempts.append(client)
             raise RuntimeError("Sign in to confirm you're not a bot")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -573,12 +569,14 @@ class PyTubeFixTests(unittest.TestCase):
             with self.assertLogs("mgngram.downloader", level="WARNING") as logs:
                 result = downloader.download("https://youtu.be/abc123")
             self.assertTrue(result.path.exists())  # yt-dlp fallback
+            # Non-interactive clients only: no use_po_token prompt
+            # path, then yt-dlp (bgutil) fallback.
             self.assertEqual(
                 attempts,
-                [("ANDROID_VR", False), ("IOS", False), ("TV", False),
-                 ("WEB_SAFARI", True), ("ANDROID", True), ("MWEB", True)],
+                ["ANDROID_VR", "IOS", "TV", "VISION_OS"],
             )
-            self.assertTrue(any("all 6 clients failed" in line
+            self.assertEqual(result.engine, "yt-dlp")
+            self.assertTrue(any("all 4 clients failed" in line
                                 for line in logs.output))
 
 

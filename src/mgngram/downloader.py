@@ -53,18 +53,18 @@ QUALITIES = ("best", "1080", "720", "480", "360", "audio")
 
 logger = logging.getLogger(__name__)
 
-# pytubefix Innertube clients tried in order for YouTube, with
-# whether that client requires a PO token (verified against
-# pytubefix 11.4.0 innertube client definitions). The default
-# VISION_OS client alone is not enough on datacenter IPs: the bot
-# wall answers per client, so rotation is the root fix.
-YOUTUBE_CLIENTS: tuple[tuple[str, bool], ...] = (
-    ("ANDROID_VR", False),
-    ("IOS", False),
-    ("TV", False),
-    ("WEB_SAFARI", True),
-    ("ANDROID", True),
-    ("MWEB", True),
+# pytubefix Innertube clients tried in order for YouTube. Only
+# non-interactive clients belong here: clients that require a PO
+# token make pytubefix prompt on stdin for visitorData
+# ("Enter with your visitorData:"), which EOFs in server context
+# and blocks the yt-dlp + bgutil fallback. Never pass
+# use_po_token=True here; PO tokens come from the bgutil provider
+# on the yt-dlp path instead.
+YOUTUBE_CLIENTS: tuple[str, ...] = (
+    "ANDROID_VR",
+    "IOS",
+    "TV",
+    "VISION_OS",
 )
 
 
@@ -102,6 +102,7 @@ class DownloadResult:
     audio: bool = False
     view_count: int | None = None
     like_count: int | None = None
+    engine: str = ""
 
 
 @dataclass
@@ -134,7 +135,6 @@ def _default_youtube_factory(
     url: str,
     on_progress_callback: Callable[..., None] | None = None,
     client: str = "ANDROID_VR",
-    use_po_token: bool = False,
 ) -> Any:
     try:
         from pytubefix import YouTube
@@ -147,12 +147,11 @@ def _default_youtube_factory(
         url,
         client=client,
         on_progress_callback=on_progress_callback,
-        use_po_token=use_po_token,
     )
 
 
 def _default_search_factory(
-    query: str, client: str = "ANDROID_VR", use_po_token: bool = False
+    query: str, client: str = "ANDROID_VR"
 ) -> Any:
     try:
         from pytubefix import Search
@@ -161,7 +160,7 @@ def _default_search_factory(
             "pytubefix is not installed. Install the media extra: "
             "pip install mgngram[media]"
         ) from error
-    return Search(query, client=client, use_po_token=use_po_token)
+    return Search(query, client=client)
 
 
 def _format_selector(quality: str, audio: bool) -> str:
@@ -203,7 +202,13 @@ class Downloader:
         cover_embedder: Callable[[Path, str], Path] | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
-        self.cookies_file = cookies_file
+        # Explicit argument wins; otherwise YOUTUBE_COOKIES_FILE
+        # env (Netscape cookies.txt) feeds yt-dlp's cookiefile.
+        # pytubefix has no cookies-file support, so cookies apply
+        # to the yt-dlp engine only.
+        self.cookies_file = cookies_file or os.environ.get(
+            "YOUTUBE_COOKIES_FILE"
+        )
         self._ydl_factory = ydl_factory or _default_ydl_factory
         self._youtube_factory = youtube_factory or _default_youtube_factory
         self._search_factory = search_factory or _default_search_factory
@@ -430,6 +435,7 @@ class Downloader:
         return DownloadResult(
             platform=platform,
             path=path,
+            engine="pytubefix",
             title=title,
             uploader=uploader_override or meta["uploader"],
             duration=meta["duration"],
@@ -548,13 +554,12 @@ class Downloader:
         )
 
     def _make_youtube(
-        self, url: str, client: str, use_po_token: bool,
+        self, url: str, client: str,
         callback: Callable[..., None] | None,
     ) -> Any:
         kwargs: dict[str, Any] = {"on_progress_callback": callback}
         if self._factory_accepts(self._youtube_factory, "client"):
             kwargs["client"] = client
-            kwargs["use_po_token"] = use_po_token
         return self._youtube_factory(url, **kwargs)
 
     def _with_youtube_clients(
@@ -573,9 +578,9 @@ class Downloader:
         """
         rotates = self._factory_accepts(self._youtube_factory, "client")
         clients = YOUTUBE_CLIENTS if rotates else YOUTUBE_CLIENTS[:1]
-        for client, use_po_token in clients:
+        for client in clients:
             try:
-                yt = self._make_youtube(url, client, use_po_token, callback)
+                yt = self._make_youtube(url, client, callback)
                 return attempt(yt)
             except Exception as error:
                 logger.warning(
@@ -595,11 +600,11 @@ class Downloader:
         """Spotify match: Search + download per Innertube client."""
         rotates = self._factory_accepts(self._search_factory, "client")
         clients = YOUTUBE_CLIENTS if rotates else YOUTUBE_CLIENTS[:1]
-        for client, use_po_token in clients:
+        for client in clients:
             try:
                 kwargs: dict[str, Any] = {}
                 if rotates:
-                    kwargs = {"client": client, "use_po_token": use_po_token}
+                    kwargs = {"client": client}
                 videos = self._search_factory(query, **kwargs).videos
                 if not videos:
                     raise RuntimeError(f"No YouTube match for {query!r}.")
@@ -711,9 +716,16 @@ class Downloader:
         if audio and embed_cover and thumbnail:
             path = self._cover_embedder(path, thumbnail)
         duration = info.get("duration")
+        logger.info(
+            "download engine=yt-dlp platform=%s cookies=%s pot=%s",
+            platform,
+            bool(self.cookies_file),
+            bool(os.environ.get("YOUTUBE_POT_PROVIDER_URL")),
+        )
         return DownloadResult(
             platform=platform,
             path=path,
+            engine="yt-dlp",
             title=spotify_title or str(info.get("title") or ""),
             uploader=spotify_artist
             or str(info.get("uploader") or info.get("channel") or ""),

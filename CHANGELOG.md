@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.3 - 2026-12-09
+
+- Removed the interactive pytubefix PO-token path: clients
+  WEB_SAFARI/ANDROID/MWEB with `use_po_token=True` prompt on
+  stdin for visitorData and EOF in server context, blocking the
+  yt-dlp + bgutil fallback. Rotation is now non-interactive
+  clients only (ANDROID_VR, IOS, TV, VISION_OS), then yt-dlp
+  with the bgutil PO provider.
+- YouTube cookies: `YOUTUBE_COOKIES_FILE` env (or the existing
+  `cookies_file` argument) feeds yt-dlp's `cookiefile`.
+  pytubefix has no cookies-file support.
+- `DownloadResult.engine` reports which engine succeeded
+  ("pytubefix" or "yt-dlp").
+
 ## 1.3.2 - 2026-12-09
 
 - PO Token provider support: with `YOUTUBE_POT_PROVIDER_URL`
