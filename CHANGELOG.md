@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 - 2026-12-10
+
+- Removed the pytubefix engine entirely (dependency, Innertube
+  client rotation, `youtube_factory`/`search_factory` injection):
+  on datacenter IPs it hit YouTube's bot wall on every client, so
+  yt-dlp with cookies + bgutil PO Token was doing the real work.
+  YouTube probe/download and Spotify matching now go through
+  yt-dlp only; `DownloadResult.engine` is always "yt-dlp".
+  On datacenter IPs YouTube therefore depends on a cookies file
+  (`cookies_file` / `YOUTUBE_COOKIES_FILE`) and/or the bgutil
+  provider (`YOUTUBE_POT_PROVIDER_URL`).
+
 ## 1.3.4 - 2026-12-09
 
 - Fix yt-dlp UnboundLocalError (new_player_ytcfg) when cookies were

@@ -27,7 +27,7 @@ Kurigram هي محرك MTProto. MGNGRAM طبقة تحميل خفيفة فوقه:
 التوزيع من GitHub فقط، بقرار صريح: مفيش نسخة PyPI.
 
 ```bash
-pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.3.4"
+pip install "mgngram[media] @ git+https://github.com/mgnegypt/mgngram.git@v1.4.0"
 ```
 
 ## الاستخدام
@@ -95,9 +95,10 @@ results = dl.download_playlist("https://open.spotify.com/playlist/...", limit=20
 الصوت بيتبعت وصورة الغلاف مدموجة جواه نفسه (attached picture)،
 فبتظهر في تيليجرام ومشغلات الموسيقى. عطّلها بـ `embed_cover=False`.
 
-تحميل يوتيوب (غير اللايف) بيعدي على pytubefix الأول، فبيشتغل في
-الأماكن اللي yt-dlp بيقف فيها عند حائط البوت، وأي فشل فيه بيرجع
-لـ yt-dlp تلقائيًا. اللايف وباقي المنصات على yt-dlp زي ما هي.
+كل المنصات، بما فيها يوتيوب، على yt-dlp بس. على سيرفرات
+الداتا سنتر يوتيوب بيوقف عند حائط البوت، فمحتاج ملف كوكيز
+(`cookies_file` أو `YOUTUBE_COOKIES_FILE`) و/أو مزود PO Token
+من bgutil (`YOUTUBE_POT_PROVIDER_URL`).
 
 في البوتات: `/video` للفيديو و`/audio` للصوت، والمستخدم يختار
 حسب ما يحب، خصوصًا في يوتيوب وفيسبوك وإنستجرام وتيك توك.

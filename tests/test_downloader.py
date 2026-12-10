@@ -75,141 +75,6 @@ def spotify_opener(url: str) -> str:
     )
 
 
-def failing_youtube(url, on_progress_callback=None):
-    raise RuntimeError("pytubefix bot wall (fake)")
-
-
-def failing_search(query):
-    raise RuntimeError("pytubefix search failed (fake)")
-
-
-class FakeStream:
-    """Mirrors the verified pytubefix Stream surface we use."""
-
-    def __init__(self, itag, subtype, *, abr=None, resolution=None,
-                 progressive=False, only_audio=False, only_video=False,
-                 is_drc=False, default_track=True, content=b"fake-stream"):
-        self.itag = itag
-        self.subtype = subtype
-        self.abr = abr
-        self.resolution = resolution
-        self.height = int(resolution[:-1]) if resolution else None
-        self.bitrate = 1_000_000
-        self.is_progressive = progressive
-        self.is_adaptive = not progressive
-        self.includes_audio_track = not only_video
-        self.includes_video_track = not only_audio
-        self.is_drc = is_drc
-        self.is_default_audio_track = default_track
-        self.content = content
-        self.filesize = len(content)
-        self._filesize = len(content)
-        self.owner = None
-        self.downloaded = False
-
-    def download(self, output_path=None, filename=None, skip_existing=True):
-        self.downloaded = True
-        path = Path(output_path) / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self.content)
-        callback = getattr(self.owner, "progress_callback", None)
-        if callback is not None:
-            callback(self, self.content, 0)
-        return str(path)
-
-
-class FakeStreamQuery:
-    def __init__(self, streams):
-        self.fmt_streams = list(streams)
-
-    def __iter__(self):
-        return iter(self.fmt_streams)
-
-    def __len__(self):
-        return len(self.fmt_streams)
-
-    def filter(self, only_audio=None, only_video=None, progressive=None,
-               adaptive=None, subtype=None, **kwargs):
-        streams = self.fmt_streams
-        if only_audio:
-            streams = [s for s in streams
-                       if s.includes_audio_track and not s.includes_video_track]
-        if only_video:
-            streams = [s for s in streams
-                       if s.includes_video_track and not s.includes_audio_track]
-        if progressive:
-            streams = [s for s in streams if s.is_progressive]
-        if adaptive:
-            streams = [s for s in streams if s.is_adaptive]
-        if subtype:
-            streams = [s for s in streams if s.subtype == subtype]
-        return FakeStreamQuery(streams)
-
-    def get_default_audio_track(self):
-        return FakeStreamQuery(
-            [s for s in self.fmt_streams if s.is_default_audio_track]
-        )
-
-    def order_by(self, attribute):
-        def key(stream):
-            value = getattr(stream, attribute, "") or ""
-            digits = "".join(c for c in str(value) if c.isdigit())
-            return int(digits) if digits else 0
-
-        return FakeStreamQuery(sorted(self.fmt_streams, key=key))
-
-    def last(self):
-        return self.fmt_streams[-1] if self.fmt_streams else None
-
-    def first(self):
-        return self.fmt_streams[0] if self.fmt_streams else None
-
-
-class FakeYouTube:
-    """Mirrors pytubefix YouTube metadata (likes is a digit string)."""
-
-    def __init__(self, url="https://youtu.be/abc123",
-                 on_progress_callback=None, streams=None):
-        self.watch_url = url
-        self.video_id = "abc123"
-        self.title = "عنوان يوتيوب"
-        self.author = "قناة يوتيوب"
-        self.length = 95
-        self.thumbnail_url = "https://example.com/yt.jpg"
-        self.views = 1234567
-        self.likes = "45678"
-        self.vid_info = {"videoDetails": {"title": self.title}}
-        self.progress_callback = on_progress_callback
-        if streams is None:
-            streams = [
-                FakeStream(140, "mp4", abr="128kbps", only_audio=True,
-                           content=b"audio-m4a"),
-                FakeStream(251, "webm", abr="160kbps", only_audio=True,
-                           content=b"audio-webm"),
-                FakeStream(1401, "mp4", abr="128kbps", only_audio=True,
-                           default_track=False, content=b"audio-dubbed"),
-                FakeStream(18, "mp4", resolution="360p", progressive=True,
-                           content=b"progressive-360"),
-                FakeStream(22, "mp4", resolution="720p", progressive=True,
-                           content=b"progressive-720"),
-                FakeStream(137, "mp4", resolution="1080p", only_video=True,
-                           content=b"adaptive-1080"),
-                FakeStream(136, "mp4", resolution="720p", only_video=True,
-                           content=b"adaptive-720"),
-            ]
-        for stream in streams:
-            stream.owner = self
-        self.streams = FakeStreamQuery(streams)
-
-    def register_on_progress_callback(self, callback):
-        self.progress_callback = callback
-
-
-class FakeSearch:
-    def __init__(self, query):
-        self.query = query
-        self.videos = [FakeYouTube()]
-
 
 class PlatformTests(unittest.TestCase):
     def test_detect_all_platforms(self) -> None:
@@ -244,7 +109,6 @@ class DownloadTests(unittest.TestCase):
     def make(self, tmp):
         return Downloader(
             tmp, ydl_factory=FakeYDL, url_opener=spotify_opener,
-            youtube_factory=failing_youtube, search_factory=failing_search,
         )
 
     def test_probe(self) -> None:
@@ -322,7 +186,6 @@ class DownloadTests(unittest.TestCase):
 
             downloader = Downloader(
                 tmp, ydl_factory=FakeYDL, cover_embedder=embedder,
-                youtube_factory=failing_youtube,
             )
             downloader.download("https://youtu.be/abc", audio=True)
             self.assertEqual(len(calls), 1)
@@ -382,203 +245,64 @@ class FakeClient:
         self.audios.append((chat_id, audio, kwargs))
 
 
-class PyTubeFixTests(unittest.TestCase):
+
+class YouTubeYtDlpTests(unittest.TestCase):
+    """YouTube probe/download go through yt-dlp only."""
+
     def make(self, tmp, **kwargs):
         kwargs.setdefault("ydl_factory", FakeYDL)
-        kwargs.setdefault("youtube_factory", FakeYouTube)
-        kwargs.setdefault("search_factory", FakeSearch)
         kwargs.setdefault("url_opener", spotify_opener)
         kwargs.setdefault("cover_embedder", lambda path, thumb: path)
         return Downloader(tmp, **kwargs)
 
-    def test_probe_pytubefix(self) -> None:
+    def test_probe_youtube_via_ytdlp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             info = self.make(tmp).probe("https://youtu.be/abc123")
-            self.assertEqual(info.title, "عنوان يوتيوب")
-            self.assertEqual(info.uploader, "قناة يوتيوب")
-            self.assertEqual(info.duration, 95)
+            self.assertEqual(info.platform, "youtube")
+            self.assertEqual(info.title, "عنوان الفيديو")
             self.assertEqual(info.view_count, 1234567)
             self.assertEqual(info.like_count, 45678)
             self.assertTrue(info.formats)
+            self.assertEqual(FakeYDL.last_target, "https://youtu.be/abc123")
 
-    def test_youtube_audio_pytubefix_first(self) -> None:
+    def test_download_youtube_audio_engine_ytdlp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            FakeYDL.last_target = None
             covers = []
             seen = []
             downloader = self.make(
-                tmp,
-                cover_embedder=lambda p, t: covers.append(t) or p,
+                tmp, cover_embedder=lambda p, t: covers.append(t) or p
             )
             result = downloader.download(
                 "https://youtu.be/abc123", audio=True,
                 on_progress=seen.append,
             )
-            self.assertTrue(result.audio)
-            self.assertEqual(result.path.suffix, ".m4a")
-            # Best mp4 default-track audio, not webm or the dub.
-            self.assertEqual(result.path.read_bytes(), b"audio-m4a")
-            self.assertEqual(result.title, "عنوان يوتيوب")
-            self.assertEqual(result.view_count, 1234567)
-            self.assertEqual(result.like_count, 45678)
-            self.assertEqual(covers, ["https://example.com/yt.jpg"])
-            self.assertTrue(seen)
-            self.assertEqual(seen[-1].status, "finished")
-            self.assertIsNone(FakeYDL.last_target)  # yt-dlp untouched
-
-    def test_youtube_video_progressive_at_quality(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            result = self.make(tmp).download(
-                "https://youtu.be/abc123", quality="720"
-            )
-            self.assertEqual(result.path.read_bytes(), b"progressive-720")
-            self.assertFalse(result.audio)
-
-    def test_youtube_video_best_merges_adaptive(self) -> None:
-        import shutil
-        import subprocess
-
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            self.skipTest("ffmpeg not installed")
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            video_file = tmp_path / "v.mp4"
-            audio_file = tmp_path / "a.m4a"
-            subprocess.run(
-                [ffmpeg, "-y", "-f", "lavfi", "-i",
-                 "testsrc=duration=1:size=320x240:rate=10",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video_file)],
-                check=True, capture_output=True,
-            )
-            subprocess.run(
-                [ffmpeg, "-y", "-f", "lavfi", "-i",
-                 "sine=frequency=440:duration=1",
-                 "-c:a", "aac", str(audio_file)],
-                check=True, capture_output=True,
-            )
-            streams = [
-                FakeStream(140, "mp4", abr="128kbps", only_audio=True,
-                           content=audio_file.read_bytes()),
-                FakeStream(22, "mp4", resolution="720p", progressive=True,
-                           content=b"progressive-720"),
-                FakeStream(137, "mp4", resolution="1080p", only_video=True,
-                           content=video_file.read_bytes()),
-            ]
-            downloader = self.make(
-                tmp,
-                youtube_factory=lambda url, on_progress_callback=None:
-                    FakeYouTube(url, on_progress_callback, streams=streams),
-            )
-            result = downloader.download("https://youtu.be/abc123")
-            self.assertEqual(result.path.suffix, ".mp4")
-            probe = subprocess.run(
-                [ffmpeg, "-i", str(result.path)],
-                capture_output=True, text=True,
-            )
-            self.assertIn("Video:", probe.stderr)
-            self.assertIn("Audio:", probe.stderr)
-
-    def test_pytubefix_failure_falls_back_to_ytdlp(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            downloader = self.make(tmp, youtube_factory=failing_youtube)
-            result = downloader.download("https://youtu.be/abc123")
-            self.assertTrue(result.path.exists())
-            self.assertEqual(result.title, "عنوان الفيديو")  # FakeYDL
-
-    def test_pytubefix_partial_file_cleaned_before_fallback(self) -> None:
-        class BrokenStream(FakeStream):
-            def download(self, output_path=None, filename=None,
-                         skip_existing=True):
-                path = Path(output_path) / filename
-                path.write_bytes(b"partial")
-                raise RuntimeError("connection reset")
-
-        streams = [BrokenStream(140, "mp4", abr="128kbps", only_audio=True)]
-        with tempfile.TemporaryDirectory() as tmp:
-            downloader = self.make(
-                tmp,
-                youtube_factory=lambda url, on_progress_callback=None:
-                    FakeYouTube(url, on_progress_callback, streams=streams),
-            )
-            result = downloader.download(
-                "https://youtu.be/abc123", audio=True
-            )
-            self.assertTrue(result.path.exists())
-            leftovers = [p for p in Path(tmp).iterdir()
-                         if p.read_bytes() == b"partial"]
-            self.assertEqual(leftovers, [])
-
-    def test_spotify_matched_via_pytubefix_search(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            FakeYDL.last_target = None
-            result = self.make(tmp).download(
-                "https://open.spotify.com/track/abc"
-            )
-            self.assertTrue(result.audio)
-            self.assertEqual(result.title, "أغنية حلوة")
-            self.assertEqual(result.uploader, "فنان")
-            self.assertEqual(result.thumbnail, "https://example.com/cover.jpg")
-            self.assertEqual(result.path.read_bytes(), b"audio-m4a")
-            self.assertIsNone(FakeYDL.last_target)
-
-    def test_live_skips_pytubefix(self) -> None:
-        calls = []
-
-        def counting(url, on_progress_callback=None):
-            calls.append(url)
-            return FakeYouTube(url, on_progress_callback)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            downloader = self.make(tmp, youtube_factory=counting)
-            result = downloader.download(
-                "https://www.youtube.com/live/abc", live_duration=60
-            )
-            self.assertTrue(result.is_live)
-            self.assertEqual(calls, [])
-
-    def test_client_rotation_until_one_works(self) -> None:
-        attempts = []
-
-        def rotating(url, on_progress_callback=None, client=None):
-            attempts.append(client)
-            if client in ("ANDROID_VR", "IOS"):
-                raise RuntimeError(f"bot wall on {client}")
-            return FakeYouTube(url, on_progress_callback)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            downloader = self.make(tmp, youtube_factory=rotating)
-            with self.assertLogs("mgngram.downloader", level="WARNING") as logs:
-                result = downloader.download(
-                    "https://youtu.be/abc123", audio=True
-                )
-            self.assertEqual(result.path.read_bytes(), b"audio-m4a")
-            self.assertEqual(attempts, ["ANDROID_VR", "IOS", "TV"])
-            self.assertEqual(result.engine, "pytubefix")
-            self.assertTrue(any("ANDROID_VR" in line for line in logs.output))
-            self.assertTrue(any("bot wall on IOS" in line for line in logs.output))
-
-    def test_all_clients_fail_logs_and_falls_back(self) -> None:
-        attempts = []
-
-        def always_fail(url, on_progress_callback=None, client=None):
-            attempts.append(client)
-            raise RuntimeError("Sign in to confirm you're not a bot")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            downloader = self.make(tmp, youtube_factory=always_fail)
-            with self.assertLogs("mgngram.downloader", level="WARNING") as logs:
-                result = downloader.download("https://youtu.be/abc123")
-            self.assertTrue(result.path.exists())  # yt-dlp fallback
-            # Non-interactive clients only: no use_po_token prompt
-            # path, then yt-dlp (bgutil) fallback.
-            self.assertEqual(
-                attempts,
-                ["ANDROID_VR", "IOS", "TV", "VISION_OS"],
-            )
             self.assertEqual(result.engine, "yt-dlp")
-            self.assertTrue(any("all 4 clients failed" in line
-                                for line in logs.output))
+            self.assertTrue(result.audio)
+            self.assertIn("bestaudio", FakeYDL.last_options["format"])
+            self.assertEqual(covers, ["https://example.com/t.jpg"])
+            self.assertTrue(seen)
+
+    def test_download_youtube_video_best_merges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.make(tmp).download("https://youtu.be/abc123")
+            self.assertEqual(result.engine, "yt-dlp")
+            self.assertEqual(
+                FakeYDL.last_options["format"], "bestvideo+bestaudio/best"
+            )
+
+    def test_spotify_playlist_engine_and_cover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            covers = []
+            downloader = self.make(
+                tmp, cover_embedder=lambda p, t: covers.append(t) or p
+            )
+            results = downloader.download_playlist(
+                "https://open.spotify.com/playlist/abc123"
+            )
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(r.engine == "yt-dlp" for r in results))
+            self.assertTrue(all(r.audio for r in results))
+            self.assertEqual(len(covers), 2)
 
 
 class ForbiddenFallbackTests(unittest.TestCase):
@@ -593,8 +317,7 @@ class ForbiddenFallbackTests(unittest.TestCase):
                 return super().extract_info(target, download=download)
 
         with tempfile.TemporaryDirectory() as tmp:
-            downloader = Downloader(tmp, ydl_factory=FlakyYDL,
-                                    youtube_factory=failing_youtube)
+            downloader = Downloader(tmp, ydl_factory=FlakyYDL)
             result = downloader.download("https://youtu.be/abc")
             self.assertTrue(result.path.exists())
             self.assertEqual(len(attempts), 2)
@@ -625,7 +348,6 @@ class CookiesPlayerClientTests(unittest.TestCase):
                 downloader = Downloader(
                     tmp, cookies_file=str(cookies),
                     ydl_factory=RecordingYDL,
-                    youtube_factory=failing_youtube,
                 )
                 result = downloader.download("https://youtu.be/abc")
             self.assertTrue(result.path.exists())
@@ -650,8 +372,7 @@ class CookiesPlayerClientTests(unittest.TestCase):
                 return super().extract_info(target, download=download)
 
         with tempfile.TemporaryDirectory() as tmp:
-            downloader = Downloader(tmp, ydl_factory=CrashYDL,
-                                    youtube_factory=failing_youtube)
+            downloader = Downloader(tmp, ydl_factory=CrashYDL)
             result = downloader.download("https://youtu.be/abc")
             self.assertTrue(result.path.exists())
             self.assertEqual(len(attempts), 2)
@@ -674,8 +395,7 @@ class ExplainDownloadErrorTests(unittest.TestCase):
 class TelegramSendTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_download_video(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            downloader = Downloader(tmp, ydl_factory=FakeYDL,
-                                    youtube_factory=failing_youtube)
+            downloader = Downloader(tmp, ydl_factory=FakeYDL)
             client = FakeClient()
             result = await send_download(
                 client, FakeMessage(), "https://youtu.be/abc",
