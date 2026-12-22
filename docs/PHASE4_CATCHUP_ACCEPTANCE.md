@@ -48,6 +48,9 @@ gate that needs direct-connection permission and test-account data.
   at-most-once order.
 - A fetcher or transport error is returned as a named error, leaves confirmed
   state unchanged, and does not kill the updates pump.
+- A channel difference for a channel whose peer or access hash is not known
+  fails with a named error. It never invents a peer or access hash to make
+  the call.
 - Tests inject recorded or fake difference containers through the seam and
   prove: gap closed in order, `too_long` full difference, round bound
   reached with the gap still reported, and error leaving state unchanged.
@@ -67,9 +70,15 @@ gate that needs direct-connection permission and test-account data.
 - Lifecycle handlers observe the reconnect in the declared order, and a
   failed reconnect attempt leaves the client in a named state, not a
   half-connected one.
+- A final authentication failure (revoked auth key, rejected session, or an
+  equivalent terminal server answer) does not enter the backoff loop like a
+  network failure. Reconnection ends in a named terminal state that requires
+  explicit re-authorization, and no further automatic attempts are made.
 - Tests use fake transport and prove: backoff schedule and attempt limit,
   clean stop, resume from persisted state, missed updates recovered before
-  newer delivery, and no redelivery of confirmed events.
+  newer delivery, no redelivery of confirmed events, and a final
+  authentication failure ending in the named terminal state without a
+  backoff loop.
 
 ## Peer caching from containers
 
@@ -78,11 +87,16 @@ gate that needs direct-connection permission and test-account data.
   containers.
 - Cached peers keep their access hashes and peer kind (user, chat, channel,
   direct). A direct peer is never reconstructed as a chat peer.
-- Peer caching never blocks or reorders update delivery, and a peer-cache
-  write failure is reported without advancing stream state past undelivered
-  updates.
+- The order is named: peers from a container are cached before that
+  container's updates are dispatched, and stream state is still persisted
+  before each handler delivery. A peer-cache write failure does not hold
+  delivery forever and is not silent: delivery continues in order, the
+  failure is reported in the outcome, and the missing peers are compensated
+  on the next container or catch-up that carries them. Stream state never
+  advances past undelivered updates because of a peer-cache failure.
 - Tests prove peers from an ordinary container and from a difference
-  container land in storage with kind and access hash intact.
+  container land in storage with kind and access hash intact, and that a
+  peer-cache write failure is reported while delivery continues in order.
 
 ## Rank, mute, and gban cache invalidation
 
