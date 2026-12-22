@@ -534,8 +534,13 @@ impl MessageView {
 
 /// A chat member change, extracted from `UpdateChatParticipant` /
 /// `UpdateChannelParticipant`: who changed, who caused it, and the old and
-/// new participant states by name (`member`, `admin`, `creator`, `banned`,
-/// `left`), with absence kept explicit when Telegram sends no state.
+/// new participant states by name (`member`, `admin`, `creator`,
+/// `restricted`, `banned`, `left`), with absence kept explicit when
+/// Telegram sends no state. A restricted participant is Kurigram's
+/// `ChannelParticipantBanned` without `view_messages` denied; `banned`
+/// requires that denial. Rank, membership, send permission and the
+/// restriction end date are carried exactly as the participant object
+/// proves them, never reconstructed from the status name alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMemberView {
     /// High-level chat id.
@@ -546,41 +551,126 @@ pub struct ChatMemberView {
     pub actor_id: i64,
     /// Change date.
     pub date: i32,
+    /// The update's qts, the common-stream position confirming it.
+    pub qts: i32,
     /// Participant state before, when sent.
     pub old_status: Option<&'static str>,
     /// Participant state after, when sent.
     pub new_status: Option<&'static str>,
+    /// Rank/tag before, when the participant object carries one.
+    pub old_rank: Option<String>,
+    /// Rank/tag after, when the participant object carries one.
+    pub new_rank: Option<String>,
+    /// Whether the user was still a member before, when sent.
+    pub old_is_member: Option<bool>,
+    /// Whether the user is still a member after, when sent.
+    pub new_is_member: Option<bool>,
+    /// Whether sending was explicitly denied before. `None` when the
+    /// participant object carries no banned rights to prove either way.
+    pub old_can_send_messages: Option<bool>,
+    /// Whether sending is explicitly denied after, on the same terms.
+    pub new_can_send_messages: Option<bool>,
+    /// Restriction/ban end date before, when banned rights carry one.
+    pub old_restricted_until_date: Option<i32>,
+    /// Restriction/ban end date after, when banned rights carry one.
+    pub new_restricted_until_date: Option<i32>,
     /// Joined via a chatlist folder (channel participants only).
     pub via_chatlist: bool,
 }
 
-fn chat_participant_status(
-    participant: &mgngram_tl::generated::types::ChatParticipant,
-) -> &'static str {
+/// The facts one participant object proves, extracted without inventing
+/// the fields it does not carry.
+#[derive(Default)]
+struct ParticipantFacts {
+    status: Option<&'static str>,
+    rank: Option<String>,
+    is_member: Option<bool>,
+    can_send_messages: Option<bool>,
+    restricted_until_date: Option<i32>,
+}
+
+fn chat_participant_facts(
+    participant: Option<&mgngram_tl::generated::types::ChatParticipant>,
+) -> ParticipantFacts {
     use mgngram_tl::generated::types::ChatParticipant as P;
-    match participant {
-        P::ChatParticipant { .. } => "member",
-        P::ChatParticipantCreator { .. } => "creator",
-        P::ChatParticipantAdmin { .. } => "admin",
+    let Some(participant) = participant else {
+        return ParticipantFacts::default();
+    };
+    let (status, rank) = match participant {
+        P::ChatParticipant { rank, .. } => ("member", rank),
+        P::ChatParticipantCreator { rank, .. } => ("creator", rank),
+        P::ChatParticipantAdmin { rank, .. } => ("admin", rank),
+    };
+    ParticipantFacts {
+        status: Some(status),
+        rank: rank.clone(),
+        is_member: Some(true),
+        can_send_messages: None,
+        restricted_until_date: None,
     }
 }
 
-fn channel_participant_status(
-    participant: &mgngram_tl::generated::types::ChannelParticipant,
-) -> &'static str {
+fn channel_participant_facts(
+    participant: Option<&mgngram_tl::generated::types::ChannelParticipant>,
+) -> ParticipantFacts {
     use mgngram_tl::generated::types::ChannelParticipant as P;
+    let Some(participant) = participant else {
+        return ParticipantFacts::default();
+    };
     match participant {
-        P::ChannelParticipant { .. } | P::ChannelParticipantSelf { .. } => "member",
-        P::ChannelParticipantCreator { .. } => "creator",
-        P::ChannelParticipantAdmin { .. } => "admin",
-        P::ChannelParticipantBanned { left, .. } => {
-            if *left {
-                "left"
-            } else {
-                "banned"
+        P::ChannelParticipant { rank, .. } | P::ChannelParticipantSelf { rank, .. } => {
+            ParticipantFacts {
+                status: Some("member"),
+                rank: rank.clone(),
+                is_member: Some(true),
+                ..ParticipantFacts::default()
             }
         }
-        P::ChannelParticipantLeft { .. } => "left",
+        P::ChannelParticipantCreator { rank, .. } => ParticipantFacts {
+            status: Some("creator"),
+            rank: rank.clone(),
+            is_member: Some(true),
+            ..ParticipantFacts::default()
+        },
+        P::ChannelParticipantAdmin { rank, .. } => ParticipantFacts {
+            status: Some("admin"),
+            rank: rank.clone(),
+            is_member: Some(true),
+            ..ParticipantFacts::default()
+        },
+        P::ChannelParticipantBanned {
+            left,
+            banned_rights,
+            rank,
+            ..
+        } => {
+            let mgngram_tl::generated::types::ChatBannedRights::ChatBannedRights {
+                view_messages,
+                send_messages,
+                until_date,
+                ..
+            } = &**banned_rights;
+            ParticipantFacts {
+                // Kurigram's rule: banned only when viewing is denied;
+                // every other banned-rights participant is restricted
+                // (muted), whether or not they already left.
+                status: Some(if *view_messages {
+                    "banned"
+                } else {
+                    "restricted"
+                }),
+                rank: rank.clone(),
+                is_member: Some(!*left),
+                can_send_messages: Some(!*send_messages),
+                restricted_until_date: Some(*until_date),
+            }
+        }
+        P::ChannelParticipantLeft { .. } => ParticipantFacts {
+            status: Some("left"),
+            rank: None,
+            is_member: Some(false),
+            ..ParticipantFacts::default()
+        },
     }
 }
 
@@ -595,16 +685,30 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             user_id,
             prev_participant,
             new_participant,
+            qts,
             ..
-        } => Some(ChatMemberView {
-            chat_id: -*chat_id,
-            user_id: *user_id,
-            actor_id: *actor_id,
-            date: *date,
-            old_status: prev_participant.as_deref().map(chat_participant_status),
-            new_status: new_participant.as_deref().map(chat_participant_status),
-            via_chatlist: false,
-        }),
+        } => {
+            let old = chat_participant_facts(prev_participant.as_deref());
+            let new = chat_participant_facts(new_participant.as_deref());
+            Some(ChatMemberView {
+                chat_id: -*chat_id,
+                user_id: *user_id,
+                actor_id: *actor_id,
+                date: *date,
+                qts: *qts,
+                old_status: old.status,
+                new_status: new.status,
+                old_rank: old.rank,
+                new_rank: new.rank,
+                old_is_member: old.is_member,
+                new_is_member: new.is_member,
+                old_can_send_messages: old.can_send_messages,
+                new_can_send_messages: new.can_send_messages,
+                old_restricted_until_date: old.restricted_until_date,
+                new_restricted_until_date: new.restricted_until_date,
+                via_chatlist: false,
+            })
+        }
         Update::UpdateChannelParticipant {
             via_chatlist,
             channel_id,
@@ -613,16 +717,30 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             user_id,
             prev_participant,
             new_participant,
+            qts,
             ..
-        } => Some(ChatMemberView {
-            chat_id: crate::storage::ZERO_CHANNEL_ID - channel_id,
-            user_id: *user_id,
-            actor_id: *actor_id,
-            date: *date,
-            old_status: prev_participant.as_deref().map(channel_participant_status),
-            new_status: new_participant.as_deref().map(channel_participant_status),
-            via_chatlist: *via_chatlist,
-        }),
+        } => {
+            let old = channel_participant_facts(prev_participant.as_deref());
+            let new = channel_participant_facts(new_participant.as_deref());
+            Some(ChatMemberView {
+                chat_id: crate::storage::ZERO_CHANNEL_ID - channel_id,
+                user_id: *user_id,
+                actor_id: *actor_id,
+                date: *date,
+                qts: *qts,
+                old_status: old.status,
+                new_status: new.status,
+                old_rank: old.rank,
+                new_rank: new.rank,
+                old_is_member: old.is_member,
+                new_is_member: new.is_member,
+                old_can_send_messages: old.can_send_messages,
+                new_can_send_messages: new.can_send_messages,
+                old_restricted_until_date: old.restricted_until_date,
+                new_restricted_until_date: new.restricted_until_date,
+                via_chatlist: *via_chatlist,
+            })
+        }
         _ => None,
     }
 }
@@ -1108,5 +1226,71 @@ mod tests {
         // Outgoing: the remote peer is not the sender.
         let view = MessageView::from_tl(&plain_message("hi", true)).unwrap();
         assert_eq!(view.from_id, None);
+    }
+
+    #[test]
+    fn chat_member_view_distinguishes_restricted_from_banned() {
+        use mgngram_tl::generated::types::{ChannelParticipant, ChatBannedRights};
+        let rights = |view_messages: bool| ChatBannedRights::ChatBannedRights {
+            view_messages,
+            send_messages: true,
+            send_media: false,
+            send_stickers: false,
+            send_gifs: false,
+            send_games: false,
+            send_inline: false,
+            embed_links: false,
+            send_polls: false,
+            change_info: false,
+            invite_users: false,
+            pin_messages: false,
+            manage_topics: false,
+            send_photos: false,
+            send_videos: false,
+            send_roundvideos: false,
+            send_audios: false,
+            send_voices: false,
+            send_docs: false,
+            send_plain: false,
+            edit_rank: false,
+            send_reactions: false,
+            manage_linked_peers: false,
+            until_date: 1_700_100_000,
+        };
+        let update = |view_messages: bool, left: bool| Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: 55,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: Some(Box::new(ChannelParticipant::ChannelParticipant {
+                user_id: 7,
+                date: 1_700_000_000,
+                subscription_until_date: None,
+                rank: Some("member-rank".to_owned()),
+            })),
+            new_participant: Some(Box::new(ChannelParticipant::ChannelParticipantBanned {
+                left,
+                peer: Box::new(Peer::PeerUser { user_id: 7 }),
+                kicked_by: 99,
+                date: 1_700_000_100,
+                banned_rights: Box::new(rights(view_messages)),
+                rank: None,
+            })),
+            invite: None,
+            qts: 12,
+        };
+        // Kurigram's rule: restricted (muted) unless viewing is denied.
+        let view = chat_member_view_of(&update(false, false)).unwrap();
+        assert_eq!(view.qts, 12);
+        assert_eq!(view.old_status, Some("member"));
+        assert_eq!(view.old_rank.as_deref(), Some("member-rank"));
+        assert_eq!(view.new_status, Some("restricted"));
+        assert_eq!(view.new_is_member, Some(true));
+        assert_eq!(view.new_can_send_messages, Some(false));
+        assert_eq!(view.new_restricted_until_date, Some(1_700_100_000));
+        let view = chat_member_view_of(&update(true, true)).unwrap();
+        assert_eq!(view.new_status, Some("banned"));
+        assert_eq!(view.new_is_member, Some(false));
     }
 }
