@@ -1,14 +1,22 @@
-// The dispatcher, mirroring Kurigram's `pyrogram.dispatcher.Dispatcher`:
-// handlers live in numbered groups, groups run in ascending order, the
-// first matching handler in a group runs, and `StopPropagation` ends the
-// whole dispatch. Raw handlers see every update before classification.
+// The dispatcher, mirroring Kurigram's `pyrogram.dispatcher.Dispatcher`
+// handler worker exactly: one pass over groups in ascending order; in each
+// group the first handler whose kind matches (the classified kind, a raw
+// handler, or the Rust-side `Any` extension) and whose filter passes runs;
+// a normal return (`Propagation::NextGroup`) ends the group,
+// `Propagation::Continue` (Kurigram `ContinuePropagation`) moves to the
+// next matching handler in the same group, and `Propagation::Stop`
+// (Kurigram `StopPropagation`) ends the whole dispatch. Error handlers
+// never run in this pass; they run only from the exception path
+// (`dispatch_error`), like Kurigram.
 
 use std::collections::BTreeMap;
 
 use mgngram_tl::generated::types::Update;
 
 use crate::filters::FilterContext;
-use crate::handlers::{Event, Handler, HandlerKind, Propagation, classify, message_view_of};
+use crate::handlers::{
+    Event, Handler, HandlerKind, Propagation, chat_member_view_of, classify, message_view_of,
+};
 
 /// Handler groups and the filter context they check against.
 #[derive(Default)]
@@ -51,17 +59,78 @@ impl Dispatcher {
         self.groups.values().map(Vec::len).sum()
     }
 
-    fn dispatch_event(&mut self, kind: HandlerKind, event: &Event) -> usize {
+    /// One pass over the groups for one update. `classified` is the
+    /// handler kind and event classification produced, when any; raw and
+    /// `Any` handlers match regardless, in the same group order, so a raw
+    /// handler and a message handler in one group compete for that group
+    /// exactly like Kurigram, and `Any` runs at most once per update.
+    fn dispatch_pass(&mut self, classified: Option<&(HandlerKind, Event)>, raw: &Event) -> usize {
         let mut ran = 0;
-        // Snapshot group keys so callbacks cannot disturb iteration order;
-        // handlers themselves are borrowed mutably one group at a time.
         let group_ids: Vec<i32> = self.groups.keys().copied().collect();
         for group_id in group_ids {
             let Some(handlers) = self.groups.get_mut(&group_id) else {
                 continue;
             };
             for handler in handlers.iter_mut() {
-                if handler.kind != kind && handler.kind != HandlerKind::Any {
+                if handler.kind == HandlerKind::Error {
+                    continue;
+                }
+                let event = if handler.kind == HandlerKind::RawUpdate {
+                    raw
+                } else if handler.kind == HandlerKind::Any {
+                    classified.map_or(raw, |(_, event)| event)
+                } else if classified.is_some_and(|(kind, _)| *kind == handler.kind) {
+                    &classified.unwrap().1
+                } else {
+                    continue;
+                };
+                if let Some(filter) = &handler.filter
+                    && !filter.check(&self.context, event)
+                {
+                    continue;
+                }
+                ran += 1;
+                match (handler.callback)(event) {
+                    Propagation::Stop => return ran,
+                    Propagation::Continue => {}
+                    Propagation::NextGroup => break,
+                }
+            }
+        }
+        ran
+    }
+
+    /// Dispatches one raw TL update in a single group-ordered pass: raw
+    /// handlers receive the raw update, classified handlers their parsed
+    /// event, `Any` handlers the classified event when one exists.
+    /// Returns how many callbacks ran.
+    pub fn dispatch_update(&mut self, update: Update) -> usize {
+        let raw = Event::Raw(Box::new(update.clone()));
+        let classified = classify(&update).map(|kind| {
+            let event = if let Some(view) = message_view_of(&update) {
+                Event::Message(view)
+            } else if let Some(view) = chat_member_view_of(&update) {
+                Event::ChatMember(view)
+            } else {
+                Event::Raw(Box::new(update))
+            };
+            (kind, event)
+        });
+        self.dispatch_pass(classified.as_ref(), &raw)
+    }
+
+    /// Dispatches an error to error handlers only, Kurigram's exception
+    /// path. The event describes the failure context; callbacks return
+    /// `Propagation::Stop` when they handled it.
+    pub fn dispatch_error(&mut self, event: &Event) -> usize {
+        let mut ran = 0;
+        let group_ids: Vec<i32> = self.groups.keys().copied().collect();
+        for group_id in group_ids {
+            let Some(handlers) = self.groups.get_mut(&group_id) else {
+                continue;
+            };
+            for handler in handlers.iter_mut() {
+                if handler.kind != HandlerKind::Error {
                     continue;
                 }
                 if let Some(filter) = &handler.filter
@@ -70,38 +139,19 @@ impl Dispatcher {
                     continue;
                 }
                 ran += 1;
-                if (handler.callback)(event) == Propagation::Stop {
-                    return ran;
+                match (handler.callback)(event) {
+                    Propagation::Stop => return ran,
+                    Propagation::Continue => {}
+                    Propagation::NextGroup => break,
                 }
-                // One handler per group, like Kurigram.
-                break;
             }
         }
         ran
     }
 
-    /// Dispatches one raw TL update: raw handlers first, then the classified
-    /// handler kind with its extracted message view when it has one.
-    /// Returns how many callbacks ran.
-    pub fn dispatch_update(&mut self, update: Update) -> usize {
-        let mut ran = self.dispatch_event(
-            HandlerKind::RawUpdate,
-            &Event::Raw(Box::new(update.clone())),
-        );
-        let Some(kind) = classify(&update) else {
-            return ran;
-        };
-        let event = match message_view_of(&update) {
-            Some(view) => Event::Message(view),
-            None => Event::Raw(Box::new(update)),
-        };
-        ran += self.dispatch_event(kind, &event);
-        ran
-    }
-
     /// Dispatches a lifecycle event (connect/start/stop/disconnect).
     pub fn dispatch_lifecycle(&mut self, kind: HandlerKind) -> usize {
-        self.dispatch_event(kind, &Event::Lifecycle)
+        self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
     }
 }
 
@@ -180,7 +230,7 @@ mod tests {
         dispatcher.add_handler(
             Handler::message_filtered(filters::command(&["start"], &[]), move |view| {
                 seen.lock().unwrap().push(format!("cmd:{}", view.text));
-                Propagation::Continue
+                Propagation::NextGroup
             }),
             0,
         );
@@ -188,7 +238,7 @@ mod tests {
         dispatcher.add_handler(
             Handler::message(move |_| {
                 seen.lock().unwrap().push("second-in-group-0".to_string());
-                Propagation::Continue
+                Propagation::NextGroup
             }),
             0,
         );
@@ -204,7 +254,7 @@ mod tests {
         dispatcher.add_handler(
             Handler::message(move |_| {
                 seen.lock().unwrap().push("group-2".to_string());
-                Propagation::Continue
+                Propagation::NextGroup
             }),
             2,
         );
@@ -225,11 +275,110 @@ mod tests {
         dispatcher.add_handler(
             Handler::new(HandlerKind::RawUpdate, move |_| {
                 *seen.lock().unwrap() += 1;
-                Propagation::Continue
+                Propagation::NextGroup
             }),
             0,
         );
         dispatcher.dispatch_update(Update::UpdateDcOptions { dc_options: vec![] });
+        assert_eq!(*count.lock().unwrap(), 1);
+    }
+    #[test]
+    fn any_handler_runs_once_and_raw_competes_in_group() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Any, move |_| {
+                seen.lock().unwrap().push("any".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::message(move |_| {
+                seen.lock().unwrap().push("message-g0".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::RawUpdate, move |_| {
+                seen.lock().unwrap().push("raw-g1".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::message(move |_| {
+                seen.lock().unwrap().push("message-g1".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        let ran = dispatcher.dispatch_update(message_update("hi", false));
+        // Any wins group 0 (once, not twice), raw wins group 1 over the
+        // message handler in the same group.
+        assert_eq!(ran, 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["any".to_string(), "raw-g1".to_string()]
+        );
+    }
+
+    #[test]
+    fn continue_within_group_and_stop_across_boundary() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::RawUpdate, move |_| {
+                seen.lock().unwrap().push("raw".to_string());
+                Propagation::Continue
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::message(move |_| {
+                seen.lock().unwrap().push("message".to_string());
+                Propagation::Stop
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::message(move |_| {
+                seen.lock().unwrap().push("later".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        let ran = dispatcher.dispatch_update(message_update("hi", false));
+        assert_eq!(ran, 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["raw".to_string(), "message".to_string()]
+        );
+    }
+
+    #[test]
+    fn error_handlers_only_run_on_error_path() {
+        let count = Arc::new(Mutex::new(0));
+        let seen = count.clone();
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                *seen.lock().unwrap() += 1;
+                Propagation::Stop
+            }),
+            0,
+        );
+        assert_eq!(dispatcher.dispatch_update(message_update("hi", false)), 0);
+        assert_eq!(*count.lock().unwrap(), 0);
+        assert_eq!(dispatcher.dispatch_error(&Event::Lifecycle), 1);
         assert_eq!(*count.lock().unwrap(), 1);
     }
 }

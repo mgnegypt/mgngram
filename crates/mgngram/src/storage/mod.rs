@@ -14,6 +14,8 @@ pub const ZERO_CHANNEL_ID: i64 = -1_000_000_000_000;
 const MAX_CHAT_ID: i64 = 999_999_999_999;
 const MAX_USER_ID: i64 = (1 << 40) - 1;
 const MAX_CHANNEL_ID: i64 = 1_000_000_000_000 - (1 << 31);
+const ZERO_SECRET_CHAT_ID: i64 = -2_000_000_000_000;
+const MAX_MONOFORUM_CHANNEL_ID: i64 = 3_000_000_000_000;
 
 /// The non-raw (high-level) id of a TL peer: user ids stay positive, basic
 /// group ids go negative, channel ids are offset by [`ZERO_CHANNEL_ID`].
@@ -35,6 +37,10 @@ pub enum PeerType {
     Chat,
     /// A channel or supergroup.
     Channel,
+    /// A secret chat.
+    SecretChat,
+    /// A monoforum channel.
+    Monoforum,
 }
 
 /// Classifies a high-level peer id, or `None` when it is out of range.
@@ -46,6 +52,12 @@ pub fn get_peer_type(peer_id: i64) -> Option<PeerType> {
         }
         if peer_id >= ZERO_CHANNEL_ID - MAX_CHANNEL_ID && peer_id != ZERO_CHANNEL_ID {
             return Some(PeerType::Channel);
+        }
+        if peer_id >= ZERO_SECRET_CHAT_ID + (-1 << 31) && peer_id != ZERO_SECRET_CHAT_ID {
+            return Some(PeerType::SecretChat);
+        }
+        if peer_id >= ZERO_CHANNEL_ID - MAX_MONOFORUM_CHANNEL_ID {
+            return Some(PeerType::Monoforum);
         }
         None
     } else if peer_id > 0 && peer_id <= MAX_USER_ID {
@@ -259,6 +271,7 @@ impl Storage for MemoryStorage {
         Ok(self.session.clone())
     }
     fn set_session(&mut self, data: &SessionData) -> Result<(), StorageError> {
+        validate_session(data)?;
         self.session = data.clone();
         Ok(())
     }
@@ -305,8 +318,17 @@ impl Storage for MemoryStorage {
         Ok(states)
     }
     fn set_update_states(&mut self, states: &[UpdateState]) -> Result<(), StorageError> {
+        // Partial updates merge: a field left None keeps its stored value,
+        // matching Kurigram's COALESCE upsert.
         for state in states {
-            self.states.insert(state.id, *state);
+            let entry = self.states.entry(state.id).or_insert(UpdateState {
+                id: state.id,
+                ..UpdateState::default()
+            });
+            entry.pts = state.pts.or(entry.pts);
+            entry.qts = state.qts.or(entry.qts);
+            entry.date = state.date.or(entry.date);
+            entry.seq = state.seq.or(entry.seq);
         }
         Ok(())
     }
@@ -387,12 +409,60 @@ fn base64url_decode(text: &str) -> Result<Vec<u8>, StorageError> {
     Ok(out)
 }
 
+/// Validates session fields before they are stored or exported: a `dc_id`
+/// outside the byte range the session string carries, a wrong-size auth
+/// key, or an impossible port is refused loudly instead of being silently
+/// mapped to a placeholder.
+///
+/// # Errors
+/// Returns an error naming the invalid field.
+pub fn validate_session(data: &SessionData) -> Result<(), StorageError> {
+    if let Some(dc_id) = data.dc_id
+        && !(1..=255).contains(&dc_id)
+    {
+        return Err(StorageError::BadSessionString(format!(
+            "dc_id {dc_id} out of range 1..=255"
+        )));
+    }
+    if let Some(auth_key) = &data.auth_key
+        && auth_key.len() != 256
+    {
+        return Err(StorageError::BadSessionString(format!(
+            "auth_key is {} bytes, expected 256",
+            auth_key.len()
+        )));
+    }
+    if let Some(port) = data.port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(StorageError::BadSessionString(format!(
+            "port {port} out of range 1..=65535"
+        )));
+    }
+    if let Some(api_id) = data.api_id
+        && api_id < 0
+    {
+        return Err(StorageError::BadSessionString(format!(
+            "api_id {api_id} is negative"
+        )));
+    }
+    if let Some(user_id) = data.user_id
+        && user_id <= 0
+    {
+        return Err(StorageError::BadSessionString(format!(
+            "user_id {user_id} is not positive"
+        )));
+    }
+    Ok(())
+}
+
 /// Exports session data as a Kurigram-compatible session string.
 ///
 /// # Errors
 /// Returns an error when a required field (`dc_id`, `auth_key`, `user_id`) is
 /// missing or the auth key is not 256 bytes.
 pub fn export_session_string(data: &SessionData) -> Result<String, StorageError> {
+    validate_session(data)?;
     let dc_id = data
         .dc_id
         .ok_or_else(|| StorageError::BadSessionString("dc_id missing".to_string()))?;
@@ -410,7 +480,10 @@ pub fn export_session_string(data: &SessionData) -> Result<String, StorageError>
         .user_id
         .ok_or_else(|| StorageError::BadSessionString("user_id missing".to_string()))?;
     let mut packed = Vec::with_capacity(SESSION_STRING_SIZE_CURRENT);
-    packed.push(u8::try_from(dc_id).unwrap_or(0));
+    packed.push(
+        u8::try_from(dc_id)
+            .map_err(|_| StorageError::BadSessionString(format!("dc_id {dc_id} out of range")))?,
+    );
     packed.extend_from_slice(&data.api_id.unwrap_or(0).to_be_bytes());
     packed.push(u8::from(data.test_mode.unwrap_or(false)));
     packed.extend_from_slice(auth_key);
@@ -431,8 +504,8 @@ pub fn export_session_string(data: &SessionData) -> Result<String, StorageError>
 pub fn import_session_string(text: &str) -> Result<SessionData, StorageError> {
     let packed = base64url_decode(text.trim())?;
     let read_key = |offset: usize| packed[offset..offset + 256].to_vec();
-    match packed.len() {
-        SESSION_STRING_SIZE_CURRENT => Ok(SessionData {
+    let data = match packed.len() {
+        SESSION_STRING_SIZE_CURRENT => SessionData {
             dc_id: Some(i32::from(packed[0])),
             api_id: Some(i32::from_be_bytes(packed[1..5].try_into().unwrap())),
             test_mode: Some(packed[5] != 0),
@@ -440,16 +513,16 @@ pub fn import_session_string(text: &str) -> Result<SessionData, StorageError> {
             user_id: Some(i64::from_be_bytes(packed[262..270].try_into().unwrap())),
             is_bot: Some(packed[270] != 0),
             ..SessionData::default()
-        }),
-        SESSION_STRING_SIZE_64 => Ok(SessionData {
+        },
+        SESSION_STRING_SIZE_64 => SessionData {
             dc_id: Some(i32::from(packed[0])),
             test_mode: Some(packed[1] != 0),
             auth_key: Some(read_key(2)),
             user_id: Some(i64::from_be_bytes(packed[258..266].try_into().unwrap())),
             is_bot: Some(packed[266] != 0),
             ..SessionData::default()
-        }),
-        SESSION_STRING_SIZE => Ok(SessionData {
+        },
+        SESSION_STRING_SIZE => SessionData {
             dc_id: Some(i32::from(packed[0])),
             test_mode: Some(packed[1] != 0),
             auth_key: Some(read_key(2)),
@@ -458,11 +531,15 @@ pub fn import_session_string(text: &str) -> Result<SessionData, StorageError> {
             ))),
             is_bot: Some(packed[262] != 0),
             ..SessionData::default()
-        }),
-        other => Err(StorageError::BadSessionString(format!(
-            "packed size {other} matches no known session string format"
-        ))),
-    }
+        },
+        other => {
+            return Err(StorageError::BadSessionString(format!(
+                "packed size {other} matches no known session string format"
+            )));
+        }
+    };
+    validate_session(&data)?;
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -540,6 +617,11 @@ mod tests {
         assert_eq!(get_peer_type(-42), Some(PeerType::Chat));
         assert_eq!(get_peer_type(-1_000_000_001_234), Some(PeerType::Channel));
         assert_eq!(get_peer_type(0), None);
+        assert_eq!(
+            get_peer_type(-2_000_000_000_001),
+            Some(PeerType::SecretChat)
+        );
+        assert_eq!(get_peer_type(-3_500_000_000_000), Some(PeerType::Monoforum));
     }
 
     #[test]
@@ -597,5 +679,24 @@ mod tests {
         );
         storage.delete_update_states(&[777]).unwrap();
         assert_eq!(storage.get_update_states(None).unwrap().len(), 1);
+    }
+    #[test]
+    fn invalid_session_fields_are_refused() {
+        let mut data = sample();
+        data.dc_id = Some(0);
+        assert!(export_session_string(&data).is_err());
+        data.dc_id = Some(300);
+        assert!(export_session_string(&data).is_err());
+        data.dc_id = Some(-1);
+        assert!(export_session_string(&data).is_err());
+        let mut storage = MemoryStorage::new();
+        storage.open().unwrap();
+        assert!(storage.set_session(&data).is_err());
+        // A dc_id byte of 0 inside an imported string is refused too.
+        let mut packed = vec![0u8, 0];
+        packed.extend_from_slice(&[9u8; 256]);
+        packed.extend_from_slice(&42i64.to_be_bytes());
+        packed.push(0);
+        assert!(import_session_string(&base64url_encode(&packed)).is_err());
     }
 }

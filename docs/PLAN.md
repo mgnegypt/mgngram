@@ -54,15 +54,24 @@
 - session storage: ذاكرة وSQLite بنفس schema وإصدار Kurigram (7)، وكاش
   الـ peers باليوزرنيم ورقم التليفون، وsession string رايح جاي بتوافق
   كامل مع صيغ Kurigram/Pyrogram الثلاثة، عشان جلسات المساعدين تشتغل.
-- استقبال الـ updates: فك حاويات Updates، وتتبع pts/qts/seq لكل stream،
-  وكشف الفجوات والتكرار قبل التوزيع.
-- الـ dispatcher بمجموعات handlers مرقمة: مجموعة تصاعدية، handler واحد
-  من كل مجموعة، وStopPropagation بيوقف الكل، وraw handlers بتشوف كل
-  update قبل التصنيف.
-- الـ 33 handler kind والـ 77 filter كلهم، بـ command وregex وتركيب
-  & و| و! زي Kurigram. فلاتر محتاجة بيانات الشات (admin/forum/direct/
-  linked_channel/bot) بتاخدها من FilterContext بيملاه الـ client، وفلتر
-  media_spoiler مستني علم الـ spoiler في types المرحلة 5.
+- استقبال الـ updates: فك حاويات Updates بما فيها الـshort updates
+  الثلاثة بتركيب رسالة قابلة للتصنيف، وتتبع pts/qts/seq لكل stream
+  باستخراج شامل للعدادات والقنوات، وكشف الفجوات والتكرار بتطبيق ذري
+  قبل التوزيع.
+- الـ dispatcher بدلالات Kurigram الأصلية: مرور واحد على المجموعات
+  تصاعديا، أول handler مطابق فلتره ناجح يكسب المجموعة، الرجوع الطبيعي
+  للمجموعة اللي بعدها، ContinuePropagation يكمل داخل نفس المجموعة،
+  وStopPropagation بيوقف الكل. Any امتداد Rust بيشتغل مرة واحدة بالظبط
+  لكل update، وErrorHandler من مسار الاستثناءات بس.
+- الـ 33 handler kind والـ 77 filter موجودين، بـ command وregex حقيقي
+  وتركيب & و| و! زي Kurigram، واستخراج chat member وephemeral. بنودهم
+  في PARITY.md غير معلمة لحد ما كل handler وfilter يبقى له اختبار سلوك
+  والـcallbacks تبقى بالـclient والـtypes الكاملة في المرحلة 5. فلاتر
+  محتاجة بيانات الشات (admin/forum/direct/linked_channel/bot/supergroup)
+  بتاخدها من FilterContext بيملاه الـ client.
+- متانة التخزين: تحقق من إصدار وschema ملف الجلسة، transactions للكتابة،
+  حذف sidecars عند delete، صلاحيات 0600 على POSIX، ورفض الحقول غير
+  الصالحة بدل تحويلها بصمت.
 - المكالمات والموسيقى داخل نطاق mgngram نفسه بقرار محمود، وتتحدد
   مرحلتها صراحة في الخطة قبل التنفيذ، مش ضمنيًا.
 - الإثبات الحي لسه متوقف على سماح other_tcp وبعده بيانات حساب.

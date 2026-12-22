@@ -13,17 +13,23 @@ use crate::storage::get_peer_id;
 /// mirroring Kurigram's `ContinuePropagation` / `StopPropagation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Propagation {
-    /// Keep dispatching to later handlers and groups.
+    /// Normal return: this group is done, move to the next group.
     #[default]
+    NextGroup,
+    /// Kurigram `ContinuePropagation`: keep dispatching to the next
+    /// matching handler inside the same group.
     Continue,
-    /// Stop dispatching this update entirely.
+    /// Kurigram `StopPropagation`: stop dispatching this update entirely.
     Stop,
 }
 
 /// The 33 handler kinds, one per Kurigram handler class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HandlerKind {
-    /// Any update (base `Handler`).
+    /// Any update. This is a Rust-side extension: Kurigram's base
+    /// `Handler` never matches in its dispatcher, so `Any` is defined here
+    /// to run exactly once per update, in group order, receiving the
+    /// classified event when one exists and the raw update otherwise.
     Any,
     /// New message.
     Message,
@@ -200,6 +206,8 @@ pub struct MessageView {
     pub business_connection_id: Option<String>,
     /// Ephemeral message.
     pub ephemeral: bool,
+    /// Media carries a spoiler.
+    pub media_spoiler: bool,
 }
 
 fn media_kind(media: &MessageMedia) -> MediaKind {
@@ -276,10 +284,15 @@ fn service_action_name(action: &mgngram_tl::generated::types::MessageAction) -> 
         A::MessageActionChatEditTitle { .. } => "new_chat_title",
         A::MessageActionChatEditPhoto { .. } => "new_chat_photo",
         A::MessageActionChatDeletePhoto => "delete_chat_photo",
-        A::MessageActionChatAddUser { .. } | A::MessageActionChatJoinedByLink { .. } => {
-            "new_chat_members"
-        }
+        A::MessageActionChatAddUser { .. }
+        | A::MessageActionChatJoinedByLink { .. }
+        | A::MessageActionChatJoinedByRequest
+        | A::MessageActionChatJoinedViaCommunity { .. } => "new_chat_members",
         A::MessageActionChatDeleteUser { .. } => "left_chat_member",
+        // Channel vs supergroup creation cannot be told apart from the
+        // action alone; Kurigram reads the chat type from the chats map.
+        // The view records channel creation and the supergroup filter
+        // additionally requires the chat to be a known supergroup.
         A::MessageActionChannelCreate { .. } => "channel_chat_created",
         A::MessageActionChatMigrateTo { .. } => "migrate_to_chat_id",
         A::MessageActionChannelMigrateFrom { .. } => "migrate_from_chat_id",
@@ -288,12 +301,61 @@ fn service_action_name(action: &mgngram_tl::generated::types::MessageAction) -> 
         A::MessageActionPaymentSent { .. } | A::MessageActionPaymentSentMe { .. } => {
             "successful_payment"
         }
-        A::MessageActionGroupCall { .. } => "video_chat_started",
+        A::MessageActionGroupCall { duration, .. } => {
+            if duration.is_some() {
+                "video_chat_ended"
+            } else {
+                "video_chat_started"
+            }
+        }
         A::MessageActionInviteToGroupCall { .. } => "video_chat_members_invited",
         A::MessageActionGiftCode { .. } => "gift_code",
         A::MessageActionStarGift { .. } | A::MessageActionStarGiftUnique { .. } => "gift",
-        A::MessageActionRequestedPeerSentMe { .. } => "users_shared",
+        A::MessageActionRequestedPeer { peers, .. } => {
+            if peers
+                .iter()
+                .any(|peer| !matches!(&**peer, Peer::PeerUser { .. }))
+            {
+                "chat_shared"
+            } else {
+                "users_shared"
+            }
+        }
+        A::MessageActionRequestedPeerSentMe { peers, .. } => {
+            use mgngram_tl::generated::types::RequestedPeer;
+            if peers.iter().any(|peer| {
+                matches!(
+                    &**peer,
+                    RequestedPeer::RequestedPeerChat { .. }
+                        | RequestedPeer::RequestedPeerChannel { .. }
+                )
+            }) {
+                "chat_shared"
+            } else {
+                "users_shared"
+            }
+        }
+        A::MessageActionStarGiftPurchaseOffer {
+            accepted, declined, ..
+        } => {
+            if *accepted {
+                "gift_offer_accepted"
+            } else if *declined {
+                "gift_offer_rejected"
+            } else {
+                "gift_offer"
+            }
+        }
+        A::MessageActionStarGiftPurchaseOfferDeclined { .. } => "gift_offer_rejected",
         _ => "service",
+    }
+}
+
+fn media_has_spoiler(media: &MessageMedia) -> bool {
+    match media {
+        MessageMedia::MessageMediaPhoto { spoiler, .. }
+        | MessageMedia::MessageMediaDocument { spoiler, .. } => *spoiler,
+        _ => false,
     }
 }
 
@@ -374,6 +436,7 @@ impl MessageView {
                     reply_keyboard,
                     business_connection_id: None,
                     ephemeral: false,
+                    media_spoiler: media.as_deref().is_some_and(media_has_spoiler),
                 })
             }
             TlMessage::MessageService {
@@ -419,11 +482,108 @@ impl MessageView {
     }
 }
 
+/// A chat member change, extracted from `UpdateChatParticipant` /
+/// `UpdateChannelParticipant`: who changed, who caused it, and the old and
+/// new participant states by name (`member`, `admin`, `creator`, `banned`,
+/// `left`), with absence kept explicit when Telegram sends no state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMemberView {
+    /// High-level chat id.
+    pub chat_id: i64,
+    /// User whose membership changed.
+    pub user_id: i64,
+    /// User who caused the change.
+    pub actor_id: i64,
+    /// Change date.
+    pub date: i32,
+    /// Participant state before, when sent.
+    pub old_status: Option<&'static str>,
+    /// Participant state after, when sent.
+    pub new_status: Option<&'static str>,
+    /// Joined via a chatlist folder (channel participants only).
+    pub via_chatlist: bool,
+}
+
+fn chat_participant_status(
+    participant: &mgngram_tl::generated::types::ChatParticipant,
+) -> &'static str {
+    use mgngram_tl::generated::types::ChatParticipant as P;
+    match participant {
+        P::ChatParticipant { .. } => "member",
+        P::ChatParticipantCreator { .. } => "creator",
+        P::ChatParticipantAdmin { .. } => "admin",
+    }
+}
+
+fn channel_participant_status(
+    participant: &mgngram_tl::generated::types::ChannelParticipant,
+) -> &'static str {
+    use mgngram_tl::generated::types::ChannelParticipant as P;
+    match participant {
+        P::ChannelParticipant { .. } | P::ChannelParticipantSelf { .. } => "member",
+        P::ChannelParticipantCreator { .. } => "creator",
+        P::ChannelParticipantAdmin { .. } => "admin",
+        P::ChannelParticipantBanned { left, .. } => {
+            if *left {
+                "left"
+            } else {
+                "banned"
+            }
+        }
+        P::ChannelParticipantLeft { .. } => "left",
+    }
+}
+
+/// Extracts the chat member view from a participant update, when it is one.
+#[must_use]
+pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
+    match update {
+        Update::UpdateChatParticipant {
+            chat_id,
+            date,
+            actor_id,
+            user_id,
+            prev_participant,
+            new_participant,
+            ..
+        } => Some(ChatMemberView {
+            chat_id: -*chat_id,
+            user_id: *user_id,
+            actor_id: *actor_id,
+            date: *date,
+            old_status: prev_participant.as_deref().map(chat_participant_status),
+            new_status: new_participant.as_deref().map(chat_participant_status),
+            via_chatlist: false,
+        }),
+        Update::UpdateChannelParticipant {
+            via_chatlist,
+            channel_id,
+            date,
+            actor_id,
+            user_id,
+            prev_participant,
+            new_participant,
+            ..
+        } => Some(ChatMemberView {
+            chat_id: crate::storage::ZERO_CHANNEL_ID - channel_id,
+            user_id: *user_id,
+            actor_id: *actor_id,
+            date: *date,
+            old_status: prev_participant.as_deref().map(channel_participant_status),
+            new_status: new_participant.as_deref().map(channel_participant_status),
+            via_chatlist: *via_chatlist,
+        }),
+        _ => None,
+    }
+}
+
 /// One event handed to handlers.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// A message-carrying event with its extracted view.
     Message(MessageView),
+    /// A chat member change with its extracted view.
+    ChatMember(ChatMemberView),
     /// Any other event, carrying its raw TL update.
     Raw(Box<Update>),
     /// A lifecycle event (connect/start/stop/disconnect/error) with no update.
@@ -488,6 +648,16 @@ pub fn classify(update: &Update) -> Option<HandlerKind> {
         Update::UpdateBotDeleteBusinessMessage { .. } => K::DeletedBusinessMessages,
         Update::UpdateManagedBot { .. } => K::ManagedBotUpdated,
         Update::UpdateBotGuestChatQuery { .. } => K::GuestMessage,
+        Update::UpdateUserTyping { action, .. }
+        | Update::UpdateChatUserTyping { action, .. }
+        | Update::UpdateChannelUserTyping { action, .. }
+            if matches!(
+                &**action,
+                mgngram_tl::generated::types::SendMessageAction::SendMessageStopDraftAction { .. }
+            ) =>
+        {
+            K::StoppedMessageGeneration
+        }
         _ => return None,
     })
 }
@@ -495,6 +665,50 @@ pub fn classify(update: &Update) -> Option<HandlerKind> {
 /// Extracts the message view from a message-carrying update, when it has one.
 #[must_use]
 pub fn message_view_of(update: &Update) -> Option<MessageView> {
+    if let Update::UpdateNewEphemeralMessage { message }
+    | Update::UpdateEditEphemeralMessage { message } = update
+    {
+        let mgngram_tl::generated::types::EphemeralMessage::EphemeralMessage {
+            out,
+            id,
+            from_id,
+            peer_id,
+            date,
+            message: text,
+            media,
+            reply_markup,
+            reply_to,
+            ..
+        } = &**message;
+        let (from_user, sender_chat_id) = match &**from_id {
+            Peer::PeerUser { user_id } => (Some(*user_id), None),
+            peer => (None, Some(get_peer_id(peer))),
+        };
+        return Some(MessageView {
+            id: *id,
+            chat_id: peer_id.as_deref().map_or(0, get_peer_id),
+            from_id: from_user,
+            sender_chat_id,
+            out: *out,
+            text: text.clone(),
+            media: media.as_deref().map(media_kind),
+            media_spoiler: media.as_deref().is_some_and(media_has_spoiler),
+            reply_to_id: match reply_to.as_deref() {
+                Some(mgngram_tl::generated::types::MessageReplyHeader::MessageReplyHeader {
+                    reply_to_msg_id,
+                    ..
+                }) => *reply_to_msg_id,
+                _ => None,
+            },
+            date: *date,
+            inline_keyboard: matches!(
+                reply_markup.as_deref(),
+                Some(ReplyMarkup::ReplyInlineMarkup { .. })
+            ),
+            ephemeral: true,
+            ..MessageView::default()
+        });
+    }
     let (message, scheduled, business_connection_id, ephemeral) = match update {
         Update::UpdateNewMessage { message, .. }
         | Update::UpdateNewChannelMessage { message, .. }

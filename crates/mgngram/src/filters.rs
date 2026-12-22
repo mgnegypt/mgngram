@@ -26,6 +26,9 @@ pub struct FilterContext {
     pub admin_chat_ids: HashSet<i64>,
     /// Chat ids that are the linked discussion group of a channel.
     pub linked_channel_chat_ids: HashSet<i64>,
+    /// Chat ids known to be supergroups (channel peers that are groups,
+    /// which the raw peer alone cannot distinguish from broadcast channels).
+    pub supergroup_chat_ids: HashSet<i64>,
 }
 
 type Predicate = Arc<dyn Fn(&FilterContext, &Event) -> bool + Send + Sync>;
@@ -305,11 +308,10 @@ pub fn quote() -> Filter {
     Filter::message(|_, view| view.has_quote)
 }
 
-/// Media with a spoiler. The raw flag lands with the phase-5 types; until
-/// then this matches nothing rather than guessing.
+/// Media with a spoiler.
 #[must_use]
 pub fn media_spoiler() -> Filter {
-    Filter::message(|_, _| false)
+    Filter::message(|_, view| view.media_spoiler)
 }
 
 /// Private chat.
@@ -396,13 +398,19 @@ pub fn group_chat_created() -> Filter {
 /// Supergroup created.
 #[must_use]
 pub fn supergroup_chat_created() -> Filter {
-    Filter::message(|_, view| view.service_action == Some("supergroup_chat_created"))
+    Filter::message(|context, view| {
+        view.service_action == Some("channel_chat_created")
+            && context.supergroup_chat_ids.contains(&view.chat_id)
+    })
 }
 
 /// Channel created.
 #[must_use]
 pub fn channel_chat_created() -> Filter {
-    service_filter("channel_chat_created")
+    Filter::message(|context, view| {
+        view.service_action == Some("channel_chat_created")
+            && !context.supergroup_chat_ids.contains(&view.chat_id)
+    })
 }
 
 /// Migrated to a supergroup.
@@ -574,26 +582,26 @@ pub fn command(commands: &[&str], prefixes: &[char]) -> Filter {
     })
 }
 
-/// Text matching a pattern, Kurigram's `filters.regex`. Without a regex
-/// engine dependency this supports the common shapes literally: `^` and `$`
-/// anchors and plain substring search otherwise; the full engine lands with
-/// the parser phase.
+/// Text matching a regular expression, Kurigram's `filters.regex`, backed
+/// by a real regex engine. An invalid pattern matches nothing; use
+/// [`regex_checked`] to surface the compile error instead.
 #[must_use]
 pub fn regex(pattern: &str) -> Filter {
-    let pattern = pattern.to_string();
-    Filter::message(move |_, view| {
-        let text = &view.text;
-        if let Some(rest) = pattern.strip_prefix('^') {
-            if let Some(core) = rest.strip_suffix('$') {
-                return text == core;
-            }
-            return text.starts_with(rest);
-        }
-        if let Some(core) = pattern.strip_suffix('$') {
-            return text.ends_with(core);
-        }
-        text.contains(&pattern)
-    })
+    match regex::Regex::new(pattern) {
+        Ok(compiled) => Filter::message(move |_, view| compiled.is_match(&view.text)),
+        Err(_) => Filter::message(|_, _| false),
+    }
+}
+
+/// [`regex`] with the compile error returned to the caller.
+///
+/// # Errors
+/// Returns the regex compile error for an invalid pattern.
+pub fn regex_checked(pattern: &str) -> Result<Filter, regex::Error> {
+    let compiled = regex::Regex::new(pattern)?;
+    Ok(Filter::message(move |_, view| {
+        compiled.is_match(&view.text)
+    }))
 }
 
 #[cfg(test)]
@@ -642,5 +650,51 @@ mod tests {
         };
         assert!(channel().check(&context, &event(channel_view.clone())));
         assert!(!group().check(&context, &event(channel_view)));
+    }
+    #[test]
+    fn regex_is_a_real_engine() {
+        let context = FilterContext::default();
+        let view = MessageView {
+            text: "order 12345 confirmed".to_string(),
+            ..MessageView::default()
+        };
+        assert!(regex(r"\d{5}").check(&context, &event(view.clone())));
+        assert!(regex(r"^order \d+ confirmed$").check(&context, &event(view.clone())));
+        assert!(!regex(r"^\d+$").check(&context, &event(view)));
+        assert!(regex_checked("([").is_err());
+        assert!(!regex("([").check(&context, &event(MessageView::default())));
+    }
+
+    #[test]
+    fn service_filters_match_real_actions() {
+        let context = FilterContext {
+            supergroup_chat_ids: [-1_000_000_001_234].into_iter().collect(),
+            ..FilterContext::default()
+        };
+        let created = MessageView {
+            chat_id: -1_000_000_001_234,
+            service_action: Some("channel_chat_created"),
+            ..MessageView::default()
+        };
+        assert!(supergroup_chat_created().check(&context, &event(created.clone())));
+        assert!(!channel_chat_created().check(&context, &event(created)));
+        for (filter, action) in [
+            (chat_shared(), "chat_shared"),
+            (video_chat_ended(), "video_chat_ended"),
+            (gift_offer(), "gift_offer"),
+            (gift_offer_accepted(), "gift_offer_accepted"),
+            (gift_offer_rejected(), "gift_offer_rejected"),
+        ] {
+            let view = MessageView {
+                service_action: Some(action),
+                ..MessageView::default()
+            };
+            assert!(filter.check(&context, &event(view)), "{action}");
+        }
+        let spoiler = MessageView {
+            media_spoiler: true,
+            ..MessageView::default()
+        };
+        assert!(media_spoiler().check(&context, &event(spoiler)));
     }
 }
