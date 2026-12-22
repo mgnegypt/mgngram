@@ -14,11 +14,15 @@
   بتوع layer 237 وبيفصل الـ flag-gated params، مع اختبارات.
 - CI على أحدث Ubuntu وأحدث Actions: fmt وclippy وtest.
 
-## المرحلة 1: توليد كود TL
+## المرحلة 1: توليد كود TL — خلصت
 
-- مولد كود من الـ schema يطلع Rust types وfunctions لكل constructor وfunction.
-- serialization وdeserialization ثنائية لكل نوع، مع roundtrip tests على الكل.
-- الأنواع الخاصة اللي Kurigram بتعالجها يدويًا: Bool وVector وbytes وstring.
+- مولد كود من الـ schema بيطلع Rust types وfunctions لكل constructor وfunction:
+  712 enum و924 function من الـ schema الثلاثة (main وauth_key وsys_msgs)،
+  حوالي 117 ألف سطر كود متولد وقت البناء.
+- serialization وdeserialization ثنائية لكل نوع، مع roundtrip test لكل enum
+  ولكل function: 1636 اختبار roundtrip، والمجموع 1650 اختبار ناجح.
+- الأنواع الخاصة اللي Kurigram بتعالجها يدويًا: Bool وVector وbytes وstring،
+  وكمان FutureSalts وMessage وMsgContainer وGzipPacked.
 
 ## المرحلة 2: التشفير والنقل
 
