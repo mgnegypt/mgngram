@@ -9,6 +9,7 @@
 pub mod chat;
 pub mod interaction;
 pub mod media;
+pub mod media_extra;
 pub mod message;
 pub mod service;
 pub mod user;
@@ -27,6 +28,7 @@ pub use media::{
     Animation, Audio, Document, File, MaskPosition, Photo, Sticker, StrippedThumbnail, Thumbnail,
     Video, VideoNote, Voice,
 };
+pub use media_extra::{Contact, Dice, Game, Invoice, Location, Poll, PollOption, Venue, WebPage};
 pub use message::Message;
 pub use service::ServiceAction;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
