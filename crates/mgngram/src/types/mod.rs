@@ -6,6 +6,12 @@
 //! `MessageEntityType` cannot name (the diff entities) are preserved whole
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
+pub mod chat;
+pub mod user;
+
+pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
+
 use crate::enums::MessageEntityType;
 use mgngram_tl::generated::types::MessageEntity as RawMessageEntity;
 

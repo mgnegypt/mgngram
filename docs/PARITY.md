@@ -1009,7 +1009,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `BusinessWorkingHours`
 - [ ] `Chat`
 - [ ] `ChatAdminWithInviteLinks`
-- [ ] `ChatAdministratorRights`
+- [x] `ChatAdministratorRights`
 - [ ] `ChatEvent`
 - [ ] `ChatEventAction`
 - [ ] `ChatEventActionMessageEdited`
@@ -1077,7 +1077,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ChatJoiner`
 - [ ] `ChatMember`
 - [ ] `ChatMemberUpdated`
-- [ ] `ChatPermissions`
+- [x] `ChatPermissions`
 - [ ] `ChatPhoto`
 - [ ] `ChatPhotoSticker`
 - [ ] `ChatReactions`
@@ -1110,7 +1110,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PhoneCallEnded`
 - [ ] `PhoneCallStarted`
 - [ ] `PrivacyRule`
-- [ ] `Restriction`
+- [x] `Restriction`
 - [ ] `StoriesStealthMode`
 - [ ] `TonWalletOwnershipProof`
 - [ ] `TonWalletOwnershipProofChallenge`
@@ -1121,7 +1121,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `User`
 - [ ] `UserRating`
 - [ ] `UserTonWalletAddress`
-- [ ] `Username`
+- [x] `Username`
 - [ ] `VerificationStatus`
 - [ ] `VideoChatEnded`
 - [ ] `VideoChatMembersInvited`
