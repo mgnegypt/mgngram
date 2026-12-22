@@ -176,6 +176,8 @@ pub struct MessageView {
     pub service_action: Option<&'static str>,
     /// Id of the message this replies to.
     pub reply_to_id: Option<i32>,
+    /// This replies to a story (no message id is carried for it).
+    pub reply_to_story: bool,
     /// The reply carries a quote.
     pub has_quote: bool,
     /// Forwarded from somewhere.
@@ -196,8 +198,10 @@ pub struct MessageView {
     pub scheduled: bool,
     /// Paid message (stars).
     pub paid: bool,
-    /// Self-destruct timer, when set.
+    /// Message retention timer, when set. Not the media timer.
     pub ttl_period: Option<i32>,
+    /// Media self-destruct timer (`ttl_seconds`), when set.
+    pub media_ttl_seconds: Option<i32>,
     /// Has an inline keyboard.
     pub inline_keyboard: bool,
     /// Has a reply keyboard.
@@ -239,30 +243,50 @@ fn media_kind(media: &MessageMedia) -> MediaKind {
                 .as_deref()
                 .unwrap_or(&Document::DocumentEmpty { id: 0 })
             {
+                // Collect first, then apply Kurigram's precedence, so the
+                // classification never depends on attribute order:
+                // animated (round video stays a video note), sticker,
+                // video, audio.
+                let mut animated = false;
+                let mut sticker = false;
+                let mut video_round = None;
+                let mut audio_voice = None;
                 for attribute in attributes {
                     match &**attribute {
-                        DocumentAttribute::DocumentAttributeSticker { .. } => {
-                            return MediaKind::Sticker;
-                        }
-                        DocumentAttribute::DocumentAttributeAnimated => {
-                            return MediaKind::Animation;
+                        DocumentAttribute::DocumentAttributeAnimated => animated = true,
+                        DocumentAttribute::DocumentAttributeSticker { .. } => sticker = true,
+                        DocumentAttribute::DocumentAttributeVideo { round_message, .. } => {
+                            video_round = Some(*round_message);
                         }
                         DocumentAttribute::DocumentAttributeAudio { voice, .. } => {
-                            return if *voice {
-                                MediaKind::Voice
-                            } else {
-                                MediaKind::Audio
-                            };
-                        }
-                        DocumentAttribute::DocumentAttributeVideo { round_message, .. } => {
-                            return if *round_message {
-                                MediaKind::VideoNote
-                            } else {
-                                MediaKind::Video
-                            };
+                            audio_voice = Some(*voice);
                         }
                         _ => {}
                     }
+                }
+                if animated {
+                    return if video_round == Some(true) {
+                        MediaKind::VideoNote
+                    } else {
+                        MediaKind::Animation
+                    };
+                }
+                if sticker {
+                    return MediaKind::Sticker;
+                }
+                if let Some(round_message) = video_round {
+                    return if round_message {
+                        MediaKind::VideoNote
+                    } else {
+                        MediaKind::Video
+                    };
+                }
+                if let Some(voice) = audio_voice {
+                    return if voice {
+                        MediaKind::Voice
+                    } else {
+                        MediaKind::Audio
+                    };
                 }
                 if mime_type.starts_with("video/") {
                     return MediaKind::Video;
@@ -351,6 +375,59 @@ fn service_action_name(action: &mgngram_tl::generated::types::MessageAction) -> 
     }
 }
 
+/// The media self-destruct timer, when the media carries one.
+fn media_ttl_seconds(media: &MessageMedia) -> Option<i32> {
+    match media {
+        MessageMedia::MessageMediaPhoto { ttl_seconds, .. }
+        | MessageMedia::MessageMediaDocument { ttl_seconds, .. } => *ttl_seconds,
+        _ => None,
+    }
+}
+
+/// Reply fields shared by every extraction path: message id, quote
+/// presence, story-reply presence. A story id never lands in the
+/// message-id field.
+fn reply_fields(
+    reply_to: Option<&mgngram_tl::generated::types::MessageReplyHeader>,
+) -> (Option<i32>, bool, bool) {
+    use mgngram_tl::generated::types::MessageReplyHeader as R;
+    match reply_to {
+        Some(R::MessageReplyHeader {
+            reply_to_msg_id,
+            quote_text,
+            ..
+        }) => (*reply_to_msg_id, quote_text.is_some(), false),
+        Some(R::MessageReplyStoryHeader { .. }) => (None, false, true),
+        None => (None, false, false),
+    }
+}
+
+/// Sender fields shared by every extraction path. An incoming private
+/// message with no explicit sender was sent by the peer itself; the
+/// remote peer is never inferred as the sender of an outgoing message.
+fn sender_fields(from_id: Option<&Peer>, peer_id: &Peer, out: bool) -> (Option<i64>, Option<i64>) {
+    match from_id {
+        Some(Peer::PeerUser { user_id }) => (Some(*user_id), None),
+        Some(peer) => (None, Some(get_peer_id(peer))),
+        None if !out => match peer_id {
+            Peer::PeerUser { user_id } => (Some(*user_id), None),
+            _ => (None, None),
+        },
+        None => (None, None),
+    }
+}
+
+/// Keyboard fields shared by every extraction path: inline markup is an
+/// inline keyboard, reply markup is a reply keyboard, and force-reply
+/// markup is neither.
+fn keyboard_fields(reply_markup: Option<&ReplyMarkup>) -> (bool, bool) {
+    match reply_markup {
+        Some(ReplyMarkup::ReplyInlineMarkup { .. }) => (true, false),
+        Some(ReplyMarkup::ReplyKeyboardMarkup { .. }) => (false, true),
+        _ => (false, false),
+    }
+}
+
 fn media_has_spoiler(media: &MessageMedia) -> bool {
     match media {
         MessageMedia::MessageMediaPhoto { spoiler, .. }
@@ -387,29 +464,9 @@ impl MessageView {
                 paid_message_stars,
                 ..
             } => {
-                let (from_id, sender_chat_id) = match from_id.as_deref() {
-                    Some(Peer::PeerUser { user_id }) => (Some(*user_id), None),
-                    Some(peer) => (None, Some(get_peer_id(peer))),
-                    None => (None, None),
-                };
-                let (reply_to_id, has_quote) = match reply_to.as_deref() {
-                    Some(
-                        mgngram_tl::generated::types::MessageReplyHeader::MessageReplyHeader {
-                            reply_to_msg_id,
-                            quote_text,
-                            ..
-                        },
-                    ) => (*reply_to_msg_id, quote_text.is_some()),
-                    _ => (None, false),
-                };
-                let (inline_keyboard, reply_keyboard) = match reply_markup.as_deref() {
-                    Some(ReplyMarkup::ReplyInlineMarkup { .. }) => (true, false),
-                    Some(
-                        ReplyMarkup::ReplyKeyboardMarkup { .. }
-                        | ReplyMarkup::ReplyKeyboardForceReply { .. },
-                    ) => (false, true),
-                    _ => (false, false),
-                };
+                let (from_id, sender_chat_id) = sender_fields(from_id.as_deref(), peer_id, *out);
+                let (reply_to_id, has_quote, reply_to_story) = reply_fields(reply_to.as_deref());
+                let (inline_keyboard, reply_keyboard) = keyboard_fields(reply_markup.as_deref());
                 Some(Self {
                     id: *id,
                     chat_id: get_peer_id(peer_id),
@@ -421,6 +478,7 @@ impl MessageView {
                     media: media.as_deref().map(media_kind),
                     service_action: None,
                     reply_to_id,
+                    reply_to_story,
                     has_quote,
                     forwarded: fwd_from.is_some(),
                     via_bot_id: *via_bot_id,
@@ -432,6 +490,7 @@ impl MessageView {
                     scheduled: false,
                     paid: paid_message_stars.is_some(),
                     ttl_period: *ttl_period,
+                    media_ttl_seconds: media.as_deref().and_then(media_ttl_seconds),
                     inline_keyboard,
                     reply_keyboard,
                     business_connection_id: None,
@@ -450,11 +509,8 @@ impl MessageView {
                 action,
                 ..
             } => {
-                let (from_id, sender_chat_id) = match from_id.as_deref() {
-                    Some(Peer::PeerUser { user_id }) => (Some(*user_id), None),
-                    Some(peer) => (None, Some(get_peer_id(peer))),
-                    None => (None, None),
-                };
+                let (from_id, sender_chat_id) = sender_fields(from_id.as_deref(), peer_id, *out);
+                let (reply_to_id, has_quote, reply_to_story) = reply_fields(reply_to.as_deref());
                 Some(Self {
                     id: *id,
                     chat_id: get_peer_id(peer_id),
@@ -465,15 +521,9 @@ impl MessageView {
                     text: String::new(),
                     media: None,
                     service_action: Some(service_action_name(action)),
-                    reply_to_id: match reply_to.as_deref() {
-                        Some(
-                            mgngram_tl::generated::types::MessageReplyHeader::MessageReplyHeader {
-                                reply_to_msg_id,
-                                ..
-                            },
-                        ) => *reply_to_msg_id,
-                        _ => None,
-                    },
+                    reply_to_id,
+                    reply_to_story,
+                    has_quote,
                     date: *date,
                     ..Self::default()
                 })
@@ -684,6 +734,8 @@ pub fn message_view_of(update: &Update) -> Option<MessageView> {
             Peer::PeerUser { user_id } => (Some(*user_id), None),
             peer => (None, Some(get_peer_id(peer))),
         };
+        let (reply_to_id, has_quote, reply_to_story) = reply_fields(reply_to.as_deref());
+        let (inline_keyboard, reply_keyboard) = keyboard_fields(reply_markup.as_deref());
         return Some(MessageView {
             id: *id,
             chat_id: peer_id.as_deref().map_or(0, get_peer_id),
@@ -693,18 +745,13 @@ pub fn message_view_of(update: &Update) -> Option<MessageView> {
             text: text.clone(),
             media: media.as_deref().map(media_kind),
             media_spoiler: media.as_deref().is_some_and(media_has_spoiler),
-            reply_to_id: match reply_to.as_deref() {
-                Some(mgngram_tl::generated::types::MessageReplyHeader::MessageReplyHeader {
-                    reply_to_msg_id,
-                    ..
-                }) => *reply_to_msg_id,
-                _ => None,
-            },
+            media_ttl_seconds: media.as_deref().and_then(media_ttl_seconds),
+            reply_to_id,
+            reply_to_story,
+            has_quote,
             date: *date,
-            inline_keyboard: matches!(
-                reply_markup.as_deref(),
-                Some(ReplyMarkup::ReplyInlineMarkup { .. })
-            ),
+            inline_keyboard,
+            reply_keyboard,
             ephemeral: true,
             ..MessageView::default()
         });
@@ -800,5 +847,266 @@ impl Handler {
                 None => Propagation::Continue,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mgngram_tl::generated::types::{
+        Document, DocumentAttribute, EphemeralMessage, MessageAction, MessageMedia,
+        MessageReplyHeader,
+    };
+
+    fn document_media(attributes: Vec<DocumentAttribute>) -> MessageMedia {
+        MessageMedia::MessageMediaDocument {
+            nopremium: false,
+            spoiler: false,
+            video: false,
+            round: false,
+            voice: false,
+            document: Some(Box::new(Document::Document {
+                id: 1,
+                access_hash: 2,
+                file_reference: vec![],
+                date: 0,
+                mime_type: "video/mp4".to_string(),
+                size: 10,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 2,
+                attributes: attributes.into_iter().map(Box::new).collect(),
+            })),
+            alt_documents: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: Some(15),
+        }
+    }
+
+    fn video_attr(round_message: bool) -> DocumentAttribute {
+        DocumentAttribute::DocumentAttributeVideo {
+            round_message,
+            supports_streaming: false,
+            nosound: false,
+            duration: 1.0,
+            w: 10,
+            h: 10,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        }
+    }
+
+    #[test]
+    fn document_attribute_precedence_is_order_independent() {
+        let animated = DocumentAttribute::DocumentAttributeAnimated;
+        assert_eq!(
+            media_kind(&document_media(vec![video_attr(false), animated.clone()])),
+            MediaKind::Animation
+        );
+        assert_eq!(
+            media_kind(&document_media(vec![animated.clone(), video_attr(false)])),
+            MediaKind::Animation
+        );
+        assert_eq!(
+            media_kind(&document_media(vec![video_attr(true), animated])),
+            MediaKind::VideoNote
+        );
+        assert_eq!(
+            media_kind(&document_media(vec![video_attr(false)])),
+            MediaKind::Video
+        );
+        assert_eq!(media_ttl_seconds(&document_media(vec![])), Some(15));
+    }
+
+    fn quote_reply() -> MessageReplyHeader {
+        MessageReplyHeader::MessageReplyHeader {
+            reply_to_scheduled: false,
+            forum_topic: false,
+            quote: true,
+            reply_to_ephemeral: false,
+            reply_to_msg_id: Some(5),
+            reply_to_peer_id: None,
+            reply_from: None,
+            reply_media: None,
+            reply_to_top_id: None,
+            quote_text: Some("quoted".to_string()),
+            quote_entities: None,
+            quote_offset: None,
+            todo_item_id: None,
+            poll_option: None,
+            quote_rich: None,
+        }
+    }
+
+    #[test]
+    fn ephemeral_extraction_keeps_keyboard_quote_and_story() {
+        let update = Update::UpdateNewEphemeralMessage {
+            message: Box::new(EphemeralMessage::EphemeralMessage {
+                out: false,
+                welcome_template: false,
+                invert_media: false,
+                noforwards: false,
+                id: 3,
+                from_id: Box::new(Peer::PeerUser { user_id: 7 }),
+                peer_id: Some(Box::new(Peer::PeerUser { user_id: 7 })),
+                receiver_id: 1,
+                top_msg_id: None,
+                date: 0,
+                message: "hi".to_string(),
+                entities: None,
+                media: None,
+                reply_markup: Some(Box::new(ReplyMarkup::ReplyKeyboardMarkup {
+                    resize: false,
+                    single_use: false,
+                    selective: false,
+                    persistent: false,
+                    force_reply: false,
+                    rows: vec![],
+                    placeholder: None,
+                })),
+                reply_to: Some(Box::new(quote_reply())),
+                rich_message: None,
+                chat_instance: None,
+                anchor_msg_id: None,
+            }),
+        };
+        let view = message_view_of(&update).unwrap();
+        assert!(view.reply_keyboard);
+        assert!(view.has_quote);
+        assert_eq!(view.reply_to_id, Some(5));
+
+        let story = Update::UpdateNewEphemeralMessage {
+            message: Box::new(EphemeralMessage::EphemeralMessage {
+                out: false,
+                welcome_template: false,
+                invert_media: false,
+                noforwards: false,
+                id: 4,
+                from_id: Box::new(Peer::PeerUser { user_id: 7 }),
+                peer_id: Some(Box::new(Peer::PeerUser { user_id: 7 })),
+                receiver_id: 1,
+                top_msg_id: None,
+                date: 0,
+                message: "hi".to_string(),
+                entities: None,
+                media: None,
+                reply_markup: Some(Box::new(ReplyMarkup::ReplyKeyboardForceReply {
+                    single_use: false,
+                    selective: false,
+                    placeholder: None,
+                })),
+                reply_to: Some(Box::new(MessageReplyHeader::MessageReplyStoryHeader {
+                    peer: Box::new(Peer::PeerUser { user_id: 7 }),
+                    story_id: 9,
+                })),
+                rich_message: None,
+                chat_instance: None,
+                anchor_msg_id: None,
+            }),
+        };
+        let view = message_view_of(&story).unwrap();
+        assert!(!view.reply_keyboard);
+        assert!(view.reply_to_story);
+        assert_eq!(view.reply_to_id, None);
+    }
+
+    #[test]
+    fn service_extraction_keeps_quote_story_and_implicit_sender() {
+        let service = TlMessage::MessageService {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            reactions_are_possible: false,
+            silent: false,
+            post: false,
+            legacy: false,
+            id: 6,
+            from_id: None,
+            peer_id: Box::new(Peer::PeerUser { user_id: 7 }),
+            saved_peer_id: None,
+            reply_to: Some(Box::new(quote_reply())),
+            date: 0,
+            action: Box::new(MessageAction::MessageActionPinMessage),
+            reactions: None,
+            ttl_period: None,
+        };
+        let view = MessageView::from_tl(&service).unwrap();
+        assert!(view.has_quote);
+        assert_eq!(view.from_id, Some(7));
+    }
+    fn plain_message(text: &str, out: bool) -> TlMessage {
+        TlMessage::Message {
+            out,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            post: false,
+            from_scheduled: false,
+            legacy: false,
+            edit_hide: false,
+            pinned: false,
+            noforwards: false,
+            invert_media: false,
+            offline: false,
+            video_processing_pending: false,
+            paid_suggested_post_stars: false,
+            paid_suggested_post_ton: false,
+            id: 10,
+            from_id: None,
+            from_boosts_applied: None,
+            from_rank: None,
+            peer_id: Box::new(Peer::PeerUser { user_id: 7 }),
+            saved_peer_id: None,
+            fwd_from: None,
+            via_bot_id: None,
+            via_business_bot_id: None,
+            guestchat_via_from: None,
+            reply_to: Some(Box::new(MessageReplyHeader::MessageReplyStoryHeader {
+                peer: Box::new(Peer::PeerUser { user_id: 7 }),
+                story_id: 9,
+            })),
+            date: 1_700_000_000,
+            message: text.to_string(),
+            media: Some(Box::new(document_media(vec![]))),
+            reply_markup: Some(Box::new(ReplyMarkup::ReplyKeyboardForceReply {
+                single_use: false,
+                selective: false,
+                placeholder: None,
+            })),
+            entities: None,
+            views: None,
+            forwards: None,
+            replies: None,
+            edit_date: None,
+            post_author: None,
+            grouped_id: None,
+            reactions: None,
+            restriction_reason: None,
+            ttl_period: None,
+            quick_reply_shortcut_id: None,
+            effect: None,
+            factcheck: None,
+            report_delivery_until_date: None,
+            paid_message_stars: None,
+            suggested_post: None,
+            schedule_repeat_period: None,
+            summary_from_language: None,
+            rich_message: None,
+        }
+    }
+
+    #[test]
+    fn ordinary_extraction_implicit_sender_story_force_reply_and_media_ttl() {
+        let view = MessageView::from_tl(&plain_message("hi", false)).unwrap();
+        assert_eq!(view.from_id, Some(7));
+        assert!(view.reply_to_story);
+        assert_eq!(view.reply_to_id, None);
+        assert!(!view.reply_keyboard);
+        assert_eq!(view.media_ttl_seconds, Some(15));
+        // Outgoing: the remote peer is not the sender.
+        let view = MessageView::from_tl(&plain_message("hi", true)).unwrap();
+        assert_eq!(view.from_id, None);
     }
 }

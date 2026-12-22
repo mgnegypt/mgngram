@@ -266,7 +266,7 @@ impl Storage for SqliteStorage {
                 .map_err(|error| engine(&error))?;
             // Kurigram initializes a fresh session on DC 2.
             tx.execute(
-                "INSERT INTO sessions VALUES (2, '149.154.167.51', 443, NULL, NULL, NULL, 0, NULL, NULL)",
+                "INSERT INTO sessions (dc_id, server_address, port, api_id, test_mode, auth_key, date, user_id, is_bot) VALUES (2, '149.154.167.51', 443, NULL, NULL, NULL, 0, NULL, NULL)",
                 [],
             )
             .map_err(|error| engine(&error))?;
@@ -409,7 +409,7 @@ impl Storage for SqliteStorage {
         tx.execute("DELETE FROM sessions", [])
             .map_err(|error| engine(&error))?;
         tx.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (dc_id, server_address, port, api_id, test_mode, auth_key, date, user_id, is_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 data.dc_id,
                 data.server_address,
@@ -811,6 +811,49 @@ mod tests {
         let mut storage = SqliteStorage::new(&path);
         storage.open().unwrap();
         assert!(storage.get_peer_by_username("someone").unwrap().is_none());
+        storage.close().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migrated_session_write_roundtrips() {
+        // Version 6 column order differs from fresh; writing after the
+        // migration must land every field in its own column.
+        let path = temp_session_path("migrate6-write");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (dc_id INTEGER PRIMARY KEY, api_id INTEGER, \
+                 test_mode INTEGER, auth_key BLOB, date INTEGER NOT NULL, \
+                 user_id INTEGER, is_bot INTEGER); \
+                 CREATE TABLE peers (id INTEGER PRIMARY KEY, access_hash INTEGER, \
+                 type TEXT NOT NULL, phone_number TEXT, \
+                 last_update_on INTEGER NOT NULL DEFAULT 0); \
+                 CREATE TABLE usernames (id INTEGER, username TEXT); \
+                 CREATE TABLE update_state (id INTEGER PRIMARY KEY, pts INTEGER, \
+                 qts INTEGER, date INTEGER, seq INTEGER); \
+                 CREATE TABLE version (number INTEGER PRIMARY KEY); \
+                 INSERT INTO version VALUES (6); \
+                 INSERT INTO sessions VALUES (4, 123, 0, NULL, 0, 42, 0);",
+            )
+            .unwrap();
+        }
+        let mut storage = SqliteStorage::new(&path);
+        storage.open().unwrap();
+        let data = SessionData {
+            dc_id: Some(4),
+            server_address: Some("149.154.167.91".to_string()),
+            port: Some(443),
+            api_id: Some(999),
+            test_mode: Some(false),
+            auth_key: Some(vec![8u8; 256]),
+            date: Some(1_700_000_000),
+            user_id: Some(4242),
+            is_bot: Some(true),
+        };
+        storage.set_session(&data).unwrap();
+        assert_eq!(storage.session().unwrap(), data);
         storage.close().unwrap();
         let _ = std::fs::remove_file(&path);
     }

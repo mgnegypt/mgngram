@@ -29,6 +29,9 @@ pub struct UnpackedUpdates {
     pub updates: Vec<IncomingUpdate>,
     /// Container seq (common stream), when present.
     pub seq: Option<i32>,
+    /// First seq of a combined container (`seq_start`); for an ordinary
+    /// container this equals `seq`. Continuity is checked against it.
+    pub seq_start: Option<i32>,
     /// Container date, when present.
     pub date: Option<i32>,
     /// True for `updatesTooLong`: the client must fetch a full difference.
@@ -95,12 +98,11 @@ fn counters(update: &Update) -> (Option<i32>, i32, Option<i32>) {
         | Update::UpdateChannelWebPage { pts, pts_count, .. }
         | Update::UpdatePinnedMessages { pts, pts_count, .. }
         | Update::UpdatePinnedChannelMessages { pts, pts_count, .. }
-        | Update::UpdateMessageWidgetData { pts, pts_count, .. } => (Some(*pts), *pts_count, None),
+        | Update::UpdateMessageWidgetData { pts, pts_count, .. }
+        | Update::UpdateFolderPeers { pts, pts_count, .. } => (Some(*pts), *pts_count, None),
         // State-only pts: the update reports the stream position without
         // advancing it by a count.
-        Update::UpdateReadChannelInbox { pts, .. } | Update::UpdateFolderPeers { pts, .. } => {
-            (Some(*pts), 0, None)
-        }
+        Update::UpdateReadChannelInbox { pts, .. } => (Some(*pts), 0, None),
         Update::UpdateChannelTooLong { pts, .. } => (*pts, 0, None),
         Update::UpdateNewEncryptedMessage { qts, .. }
         | Update::UpdateMessagePollVote { qts, .. }
@@ -408,12 +410,23 @@ pub fn unpack(body: &[u8]) -> Result<UnpackedUpdates, mgngram_tl::Error> {
         },
         Updates::Updates {
             updates, date, seq, ..
-        }
-        | Updates::UpdatesCombined {
-            updates, date, seq, ..
         } => UnpackedUpdates {
             updates: updates.into_iter().map(|update| wrap(*update)).collect(),
             seq: Some(seq),
+            seq_start: Some(seq),
+            date: Some(date),
+            too_long: false,
+        },
+        Updates::UpdatesCombined {
+            updates,
+            date,
+            seq_start,
+            seq,
+            ..
+        } => UnpackedUpdates {
+            updates: updates.into_iter().map(|update| wrap(*update)).collect(),
+            seq: Some(seq),
+            seq_start: Some(seq_start),
             date: Some(date),
             too_long: false,
         },
@@ -472,7 +485,11 @@ impl StreamState {
         if let Some(pts) = update.pts {
             let expected_start = pts - update.pts_count;
             match self.state.pts {
-                Some(have) if pts <= have => return GapCheck::Duplicate,
+                // A zero-count update ending exactly at the stored pts
+                // is contiguous, not a duplicate: it moves nothing.
+                Some(have) if pts < have || (pts == have && update.pts_count > 0) => {
+                    return GapCheck::Duplicate;
+                }
                 Some(have) if expected_start > have => {
                     return GapCheck::Gap { have, got: pts };
                 }
@@ -491,12 +508,19 @@ impl StreamState {
     /// Checks a container seq against the common stream. A seq of 0 means
     /// the container carries no ordering and always applies.
     pub fn apply_seq(&mut self, seq: i32, date: Option<i32>) -> GapCheck {
+        self.apply_seq_range(seq, seq, date)
+    }
+
+    /// Checks a combined container's `seq_start..=seq` range against the
+    /// common stream: continuity is judged at the start, and the ending
+    /// seq is stored after acceptance.
+    pub fn apply_seq_range(&mut self, seq_start: i32, seq: i32, date: Option<i32>) -> GapCheck {
         if seq == 0 {
             return GapCheck::Applied;
         }
         match self.state.seq {
             Some(have) if seq <= have => GapCheck::Duplicate,
-            Some(have) if seq > have + 1 => GapCheck::Gap { have, got: seq },
+            Some(have) if seq_start > have + 1 => GapCheck::Gap { have, got: seq },
             _ => {
                 self.state.seq = Some(seq);
                 self.state.date = date.or(self.state.date);
@@ -735,5 +759,69 @@ mod tests {
         };
         assert_eq!(stream.apply(&duplicate), GapCheck::Duplicate);
         assert_eq!(stream.state.qts, Some(5));
+    }
+
+    #[test]
+    fn coderabbit_update_fixes() {
+        // UpdateFolderPeers carries pts_count.
+        let folder = wrap(Update::UpdateFolderPeers {
+            folder_peers: vec![],
+            pts: 101,
+            pts_count: 1,
+        });
+        assert_eq!(folder.pts, Some(101));
+        assert_eq!(folder.pts_count, 1);
+        let mut stream = StreamState::new(UpdateState {
+            id: 0,
+            pts: Some(100),
+            ..UpdateState::default()
+        });
+        assert_eq!(stream.apply(&folder), GapCheck::Applied);
+        assert_eq!(stream.state.pts, Some(101));
+
+        // Zero-count pts equal to the stored pts applies without moving it.
+        let zero = new_message_update(101, 0);
+        assert_eq!(stream.apply(&zero), GapCheck::Applied);
+        assert_eq!(stream.state.pts, Some(101));
+        // A real duplicate still drops.
+        assert_eq!(
+            stream.apply(&new_message_update(101, 1)),
+            GapCheck::Duplicate
+        );
+
+        // UpdatesCombined keeps seq_start for continuity.
+        let container = Updates::UpdatesCombined {
+            updates: vec![],
+            users: vec![],
+            chats: vec![],
+            date: 1_700_000_000,
+            seq_start: 11,
+            seq: 13,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        let unpacked = unpack(&body).unwrap();
+        assert_eq!(unpacked.seq_start, Some(11));
+        assert_eq!(unpacked.seq, Some(13));
+        let mut stream = StreamState::new(UpdateState {
+            id: 0,
+            seq: Some(10),
+            ..UpdateState::default()
+        });
+        assert_eq!(
+            stream.apply_seq_range(
+                unpacked.seq_start.unwrap(),
+                unpacked.seq.unwrap(),
+                unpacked.date
+            ),
+            GapCheck::Applied
+        );
+        assert_eq!(stream.state.seq, Some(13));
+        // A combined container starting past the next seq is a gap.
+        assert_eq!(
+            stream.apply_seq_range(15, 16, None),
+            GapCheck::Gap { have: 13, got: 16 }
+        );
+        assert_eq!(stream.state.seq, Some(13));
     }
 }

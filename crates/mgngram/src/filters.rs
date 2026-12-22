@@ -16,6 +16,8 @@ use crate::storage::{PeerType, get_peer_type};
 pub struct FilterContext {
     /// The logged-in account's user id.
     pub me_id: Option<i64>,
+    /// The logged-in account's username, for command suffix checks.
+    pub me_username: Option<String>,
     /// User ids known to be bots.
     pub bot_ids: HashSet<i64>,
     /// Chat ids known to be forums.
@@ -107,7 +109,9 @@ pub fn all() -> Filter {
 /// Sent by the account itself.
 #[must_use]
 pub fn me() -> Filter {
-    Filter::message(|context, view| view.out || view.from_id == context.me_id)
+    Filter::message(|context, view| {
+        view.out || (context.me_id.is_some() && view.from_id == context.me_id)
+    })
 }
 
 /// Sent by a bot.
@@ -134,16 +138,19 @@ pub fn outgoing() -> Filter {
     Filter::message(|_, view| view.out)
 }
 
-/// Has text and no media.
+/// Has text. A web-page preview still counts as text, like Kurigram,
+/// where the preview rides on a text message instead of replacing it.
 #[must_use]
 pub fn text() -> Filter {
-    Filter::message(|_, view| !view.text.is_empty() && view.media.is_none())
+    Filter::message(|_, view| {
+        !view.text.is_empty() && matches!(view.media, None | Some(MediaKind::WebPage))
+    })
 }
 
 /// Is a reply.
 #[must_use]
 pub fn reply() -> Filter {
-    Filter::message(|_, view| view.reply_to_id.is_some())
+    Filter::message(|_, view| view.reply_to_id.is_some() || view.reply_to_story)
 }
 
 /// Forwarded.
@@ -155,13 +162,23 @@ pub fn forwarded() -> Filter {
 /// Media with a caption.
 #[must_use]
 pub fn caption() -> Filter {
-    Filter::message(|_, view| view.media.is_some() && !view.text.is_empty())
+    Filter::message(|_, view| {
+        !view.text.is_empty() && view.media.is_some_and(|kind| kind != MediaKind::WebPage)
+    })
 }
 
 /// Self-destructing media.
 #[must_use]
 pub fn self_destruction() -> Filter {
-    Filter::message(|_, view| view.ttl_period.is_some())
+    // The media self-destruct timer, not message retention: Kurigram
+    // tests photo/voice/video/video-note `ttl_seconds` only.
+    Filter::message(|_, view| {
+        view.media_ttl_seconds.is_some()
+            && matches!(
+                view.media,
+                Some(MediaKind::Photo | MediaKind::Voice | MediaKind::Video | MediaKind::VideoNote)
+            )
+    })
 }
 
 /// Audio file.
@@ -323,21 +340,24 @@ pub fn private() -> Filter {
 /// Group or supergroup.
 #[must_use]
 pub fn group() -> Filter {
+    // Chat category comes from the chat type alone: a basic group, or a
+    // channel peer known to be a supergroup/forum (linked discussion
+    // groups included). Who sent the message changes nothing.
     Filter::message(|context, view| {
-        matches!(
-            get_peer_type(view.chat_id),
-            Some(PeerType::Chat | PeerType::Channel)
-        ) && !context.linked_channel_chat_ids.contains(&view.chat_id)
-            && view.sender_chat_id != Some(view.chat_id)
+        get_peer_type(view.chat_id) == Some(PeerType::Chat)
+            || (get_peer_type(view.chat_id) == Some(PeerType::Channel)
+                && (context.supergroup_chat_ids.contains(&view.chat_id)
+                    || context.forum_chat_ids.contains(&view.chat_id)))
     })
 }
 
 /// Channel post.
 #[must_use]
 pub fn channel() -> Filter {
-    Filter::message(|_, view| {
+    Filter::message(|context, view| {
         get_peer_type(view.chat_id) == Some(PeerType::Channel)
-            && view.sender_chat_id == Some(view.chat_id)
+            && !context.supergroup_chat_ids.contains(&view.chat_id)
+            && !context.forum_chat_ids.contains(&view.chat_id)
     })
 }
 
@@ -567,7 +587,7 @@ pub fn command(commands: &[&str], prefixes: &[char]) -> Filter {
     } else {
         prefixes.to_vec()
     };
-    Filter::message(move |_, view| {
+    Filter::message(move |context, view| {
         let text = view.text.trim_start();
         let Some(first) = text.chars().next() else {
             return false;
@@ -577,8 +597,23 @@ pub fn command(commands: &[&str], prefixes: &[char]) -> Filter {
         }
         let rest = &text[first.len_utf8()..];
         let word = rest.split_whitespace().next().unwrap_or("");
-        let name = word.split('@').next().unwrap_or("").to_lowercase();
-        commands.contains(&name)
+        let (name, suffix) = match word.split_once('@') {
+            Some((name, suffix)) => (name, Some(suffix)),
+            None => (word, None),
+        };
+        if !commands.contains(&name.to_lowercase()) {
+            return false;
+        }
+        // A `/cmd@OtherBot` command is addressed to that bot, not us:
+        // the suffix must name this account, like Kurigram's check
+        // against `client.me.username`.
+        match suffix {
+            None => true,
+            Some(suffix) => context
+                .me_username
+                .as_deref()
+                .is_some_and(|mine| mine.eq_ignore_ascii_case(suffix)),
+        }
     })
 }
 
@@ -617,6 +652,7 @@ mod tests {
     fn combinators_and_command() {
         let context = FilterContext {
             me_id: Some(42),
+            me_username: Some("SomeBot".to_string()),
             ..FilterContext::default()
         };
         let view = MessageView {
@@ -696,5 +732,119 @@ mod tests {
             ..MessageView::default()
         };
         assert!(media_spoiler().check(&context, &event(spoiler)));
+    }
+
+    #[test]
+    fn coderabbit_filter_fixes() {
+        // me(): unknown identity must not match a sender-less incoming message.
+        let context = FilterContext::default();
+        let channel_post = MessageView {
+            chat_id: -1_000_000_001_234,
+            sender_chat_id: Some(-1_000_000_001_234),
+            text: "post".to_string(),
+            ..MessageView::default()
+        };
+        assert!(!me().check(&context, &event(channel_post.clone())));
+        assert!((!me()).check(&context, &event(channel_post)));
+
+        // Web page preview is text, not a caption.
+        let preview = MessageView {
+            text: "see https://example.com".to_string(),
+            media: Some(MediaKind::WebPage),
+            ..MessageView::default()
+        };
+        assert!(text().check(&context, &event(preview.clone())));
+        assert!(!caption().check(&context, &event(preview)));
+        assert!(web_page().check(
+            &context,
+            &event(MessageView {
+                media: Some(MediaKind::WebPage),
+                ..MessageView::default()
+            })
+        ));
+
+        // Story replies count as replies.
+        let story_reply = MessageView {
+            reply_to_story: true,
+            ..MessageView::default()
+        };
+        assert!(reply().check(&context, &event(story_reply)));
+
+        // Self-destruction is the media timer, not message retention.
+        let photo_ttl = MessageView {
+            media: Some(MediaKind::Photo),
+            media_ttl_seconds: Some(10),
+            ..MessageView::default()
+        };
+        assert!(self_destruction().check(&context, &event(photo_ttl)));
+        let retention = MessageView {
+            text: "hi".to_string(),
+            ttl_period: Some(3600),
+            ..MessageView::default()
+        };
+        assert!(!self_destruction().check(&context, &event(retention)));
+
+        // Chat category comes from chat type, not the sender.
+        let context = FilterContext {
+            supergroup_chat_ids: [-1_000_000_001_234, -1_000_000_005_678]
+                .into_iter()
+                .collect(),
+            linked_channel_chat_ids: [-1_000_000_005_678].into_iter().collect(),
+            ..FilterContext::default()
+        };
+        let anonymous = MessageView {
+            chat_id: -1_000_000_001_234,
+            sender_chat_id: Some(-1_000_000_001_234),
+            text: "anon".to_string(),
+            ..MessageView::default()
+        };
+        assert!(group().check(&context, &event(anonymous.clone())));
+        assert!(!channel().check(&context, &event(anonymous)));
+        let linked = MessageView {
+            chat_id: -1_000_000_005_678,
+            text: "discussion".to_string(),
+            ..MessageView::default()
+        };
+        assert!(group().check(&context, &event(linked)));
+        let broadcast = MessageView {
+            chat_id: -1_000_000_009_999,
+            text: "post".to_string(),
+            ..MessageView::default()
+        };
+        assert!(channel().check(&context, &event(broadcast.clone())));
+        assert!(!group().check(&context, &event(broadcast)));
+        let basic = MessageView {
+            chat_id: -99,
+            text: "hi".to_string(),
+            ..MessageView::default()
+        };
+        assert!(group().check(&context, &event(basic)));
+
+        // Command bot username must match ours when present.
+        let context = FilterContext {
+            me_username: Some("MyBot".to_string()),
+            ..FilterContext::default()
+        };
+        for (text_value, expected) in [
+            ("/start", true),
+            ("/start@mybot hi", true),
+            ("/start@OtherBot hi", false),
+        ] {
+            let view = MessageView {
+                text: text_value.to_string(),
+                ..MessageView::default()
+            };
+            assert_eq!(
+                command(&["start"], &[]).check(&context, &event(view)),
+                expected,
+                "{text_value}"
+            );
+        }
+        // Unknown own username: a suffixed command is not ours to claim.
+        let view = MessageView {
+            text: "/start@SomeBot".to_string(),
+            ..MessageView::default()
+        };
+        assert!(!command(&["start"], &[]).check(&FilterContext::default(), &event(view)));
     }
 }

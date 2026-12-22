@@ -76,6 +76,11 @@ impl Dispatcher {
                     continue;
                 }
                 let event = if handler.kind == HandlerKind::RawUpdate {
+                    // Raw handlers receive raw updates only; a lifecycle
+                    // dispatch must never let one consume the group.
+                    if !matches!(raw, Event::Raw(_)) {
+                        continue;
+                    }
                     raw
                 } else if handler.kind == HandlerKind::Any {
                     classified.map_or(raw, |(_, event)| event)
@@ -380,5 +385,29 @@ mod tests {
         assert_eq!(*count.lock().unwrap(), 0);
         assert_eq!(dispatcher.dispatch_error(&Event::Lifecycle), 1);
         assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn raw_handler_does_not_block_lifecycle() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::RawUpdate, move |_| {
+                seen.lock().unwrap().push("raw".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, move |_| {
+                seen.lock().unwrap().push("start".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 1);
+        assert_eq!(*log.lock().unwrap(), vec!["start".to_string()]);
     }
 }

@@ -88,11 +88,13 @@ impl PeerRecord {
     #[must_use]
     pub fn to_input_peer(&self) -> InputPeer {
         match self.peer_type.as_str() {
-            "group" | "direct" => InputPeer::InputPeerChat { chat_id: -self.id },
-            "channel" | "forum" | "supergroup" | "community" => InputPeer::InputPeerChannel {
-                channel_id: ZERO_CHANNEL_ID - self.id,
-                access_hash: self.access_hash,
-            },
+            "group" => InputPeer::InputPeerChat { chat_id: -self.id },
+            "channel" | "direct" | "forum" | "supergroup" | "community" => {
+                InputPeer::InputPeerChannel {
+                    channel_id: ZERO_CHANNEL_ID - self.id,
+                    access_hash: self.access_hash,
+                }
+            }
             _ => InputPeer::InputPeerUser {
                 user_id: self.id,
                 access_hash: self.access_hash,
@@ -238,11 +240,38 @@ pub trait Storage {
 
 /// In-memory storage: everything lives in hash maps and is gone on drop.
 /// This is the engine tests and ephemeral bots use.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MemoryStorage {
     session: SessionData,
-    peers: HashMap<i64, PeerRecord>,
+    /// Cached peers with the unix time each was last refreshed, so the
+    /// username TTL applies exactly like in SQLite.
+    peers: HashMap<i64, (PeerRecord, i64)>,
     states: HashMap<i64, UpdateState>,
+}
+
+impl Default for MemoryStorage {
+    fn default() -> Self {
+        Self {
+            // A fresh session starts on DC 2, exactly like SQLite and
+            // Kurigram; `delete` resets to the same defaults.
+            session: SessionData {
+                dc_id: Some(2),
+                server_address: Some("149.154.167.51".to_string()),
+                port: Some(443),
+                ..SessionData::default()
+            },
+            peers: HashMap::new(),
+            states: HashMap::new(),
+        }
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 impl MemoryStorage {
@@ -276,19 +305,23 @@ impl Storage for MemoryStorage {
         Ok(())
     }
     fn update_peers(&mut self, peers: &[PeerRecord]) -> Result<(), StorageError> {
+        let now = now_unix();
         for peer in peers {
-            self.peers.insert(peer.id, peer.clone());
+            self.peers.insert(peer.id, (peer.clone(), now));
         }
         Ok(())
     }
     fn get_peer_by_id(&self, peer_id: i64) -> Result<Option<PeerRecord>, StorageError> {
-        Ok(self.peers.get(&peer_id).cloned())
+        Ok(self.peers.get(&peer_id).map(|(peer, _)| peer.clone()))
     }
     fn get_peer_by_username(&self, username: &str) -> Result<Option<PeerRecord>, StorageError> {
         let wanted = username.trim_start_matches('@').to_lowercase();
+        let now = now_unix();
         Ok(self
             .peers
             .values()
+            .filter(|(_, refreshed)| (now - refreshed).abs() <= sqlite::USERNAME_TTL)
+            .map(|(peer, _)| peer)
             .find(|peer| {
                 peer.usernames
                     .iter()
@@ -303,6 +336,7 @@ impl Storage for MemoryStorage {
         Ok(self
             .peers
             .values()
+            .map(|(peer, _)| peer)
             .find(|peer| peer.phone_number.as_deref() == Some(phone_number))
             .cloned())
     }
@@ -526,7 +560,8 @@ pub fn import_session_string(text: &str) -> Result<SessionData, StorageError> {
             dc_id: Some(i32::from(packed[0])),
             test_mode: Some(packed[1] != 0),
             auth_key: Some(read_key(2)),
-            user_id: Some(i64::from(i32::from_be_bytes(
+            // The oldest format packs user_id as unsigned `I`.
+            user_id: Some(i64::from(u32::from_be_bytes(
                 packed[258..262].try_into().unwrap(),
             ))),
             is_bot: Some(packed[262] != 0),
@@ -698,5 +733,74 @@ mod tests {
         packed.extend_from_slice(&42i64.to_be_bytes());
         packed.push(0);
         assert!(import_session_string(&base64url_encode(&packed)).is_err());
+    }
+
+    #[test]
+    fn coderabbit_storage_fixes() {
+        // "direct" peers are channel peers and keep their access hash.
+        let direct = PeerRecord {
+            id: -1_000_000_001_234,
+            access_hash: 777,
+            peer_type: "direct".to_string(),
+            phone_number: None,
+            usernames: vec![],
+        };
+        assert_eq!(
+            direct.to_input_peer(),
+            InputPeer::InputPeerChannel {
+                channel_id: 1234,
+                access_hash: 777,
+            }
+        );
+        let group = PeerRecord {
+            id: -99,
+            peer_type: "group".to_string(),
+            ..direct.clone()
+        };
+        assert_eq!(
+            group.to_input_peer(),
+            InputPeer::InputPeerChat { chat_id: 99 }
+        );
+
+        // Memory storage starts (and resets) on the fresh DC 2 defaults,
+        // exactly like SQLite.
+        let mut storage = MemoryStorage::new();
+        storage.open().unwrap();
+        let session = storage.session().unwrap();
+        assert_eq!(session.dc_id, Some(2));
+        assert_eq!(session.server_address.as_deref(), Some("149.154.167.51"));
+        assert_eq!(session.port, Some(443));
+        storage.set_session(&sample()).unwrap();
+        storage.delete().unwrap();
+        assert_eq!(storage.session().unwrap().dc_id, Some(2));
+
+        // Username TTL applies in memory too; id/phone lookups survive it.
+        storage
+            .update_peers(&[PeerRecord {
+                id: 42,
+                access_hash: 1,
+                peer_type: "user".to_string(),
+                phone_number: Some("+201000000000".to_string()),
+                usernames: vec!["someone".to_string()],
+            }])
+            .unwrap();
+        assert!(storage.get_peer_by_username("someone").unwrap().is_some());
+        storage.peers.get_mut(&42).unwrap().1 -= super::sqlite::USERNAME_TTL + 60;
+        assert!(storage.get_peer_by_username("someone").unwrap().is_none());
+        assert!(storage.get_peer_by_id(42).unwrap().is_some());
+        assert!(
+            storage
+                .get_peer_by_phone_number("+201000000000")
+                .unwrap()
+                .is_some()
+        );
+
+        // Oldest session string: user_id is unsigned.
+        let mut packed = vec![1u8, 0];
+        packed.extend_from_slice(&[3u8; 256]);
+        packed.extend_from_slice(&3_000_000_000u32.to_be_bytes());
+        packed.push(0);
+        let data = import_session_string(&base64url_encode(&packed)).unwrap();
+        assert_eq!(data.user_id, Some(3_000_000_000));
     }
 }
