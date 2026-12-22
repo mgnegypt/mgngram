@@ -12,8 +12,11 @@
 // fetcher it is reported with the update held back. Reconnection with
 // a declared backoff schedule and attempt limit, a session stop API,
 // terminal-auth handling outside the backoff loop, and resume from
-// persisted stream state land in this slice; rank-cache invalidation
-// on chat-member events is the next PR. Live proof is still
+// persisted stream state land in this slice. Rank, mute and global-ban
+// decision caching lands here too: a confirmed chat-member change
+// invalidates the affected decisions before handler delivery, and
+// restart/catch-up compensation drops every cached decision instead of
+// assuming an at-most-once event arrived. Live proof is still
 // blocked on direct-network permission plus account credentials, so
 // nothing live is claimed from these offline tests.
 
@@ -33,11 +36,11 @@ use mgngram_tl::generated::types::{
 
 use crate::connection::proxy::Proxy;
 use crate::dispatcher::Dispatcher;
-use crate::handlers::{Handler, HandlerKind};
+use crate::handlers::{Handler, HandlerKind, chat_member_view_of};
 use crate::session::auth::{AuthKey, create_auth_key};
 use crate::session::{ReconnectPolicy, Session, SessionError, is_terminal_auth_error};
 use crate::storage::{
-    PeerRecord, SessionData, Storage, StorageError, UpdateState, ZERO_CHANNEL_ID,
+    PeerRecord, SessionData, Storage, StorageError, UpdateState, ZERO_CHANNEL_ID, get_peer_id,
 };
 use crate::updates::{GapCheck, IncomingUpdate, StreamState, unpack};
 
@@ -172,6 +175,10 @@ pub enum ClientError {
     },
     /// A stop arrived during backoff; reconnection ended cleanly.
     ReconnectStopped,
+    /// A rank/mute/global-ban cache key or decision does not match its
+    /// scope; the mismatch is named instead of storing a decision under
+    /// the wrong chat or user.
+    InvalidMemberCacheKey(&'static str),
 }
 
 impl std::fmt::Display for ClientError {
@@ -200,6 +207,9 @@ impl std::fmt::Display for ClientError {
                 write!(f, "reconnection failed after {attempts} attempts")
             }
             ClientError::ReconnectStopped => write!(f, "reconnection stopped"),
+            ClientError::InvalidMemberCacheKey(what) => {
+                write!(f, "invalid member cache key: {what}")
+            }
         }
     }
 }
@@ -246,6 +256,75 @@ pub struct UpdatesOutcome {
     /// success, and the next recovery pass resumes from the confirmed
     /// cursor these requests carry.
     pub incomplete_recovery: Vec<DifferenceRequest>,
+    /// Rank/mute/global-ban invalidations confirmed by chat-member
+    /// changes in this container or recovery, applied before handler
+    /// delivery so a handler panic or crash cannot leave a decision
+    /// cached from before the change.
+    pub member_cache_invalidations: Vec<MemberCacheInvalidation>,
+    /// Restart/catch-up compensation ran for this outcome: every cached
+    /// rank/mute/global-ban decision and the account-admin filter fact
+    /// were dropped as stale before difference batches were applied.
+    pub member_cache_compensated: bool,
+}
+
+/// Which protection decision a cached member entry holds. Rank and mute
+/// are per chat and user; a global ban is per user across chats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemberCacheScope {
+    /// The member's rank/title decision in one chat.
+    Rank,
+    /// Whether the member is muted/restricted in one chat.
+    Mute,
+    /// Whether the user is globally banned.
+    GlobalBan,
+}
+
+/// One cached protection decision. The value is the caller's observed
+/// decision; the client never invents it from an update. Updates only
+/// invalidate entries, and compensation drops them all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberCacheDecision {
+    /// Observed rank/title, or `None` for an observed member with no rank.
+    Rank(Option<String>),
+    /// Observed mute/restriction decision.
+    Muted(bool),
+    /// Observed global-ban decision.
+    GlobalBanned(bool),
+}
+
+impl MemberCacheDecision {
+    /// The scope this decision belongs to.
+    #[must_use]
+    pub const fn scope(&self) -> MemberCacheScope {
+        match self {
+            Self::Rank(_) => MemberCacheScope::Rank,
+            Self::Muted(_) => MemberCacheScope::Mute,
+            Self::GlobalBanned(_) => MemberCacheScope::GlobalBan,
+        }
+    }
+}
+
+/// One confirmed chat-member change and the cache scopes it invalidated.
+/// Fields the update does not carry stay `None`; nothing is reconstructed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberCacheInvalidation {
+    /// High-level chat id whose membership changed.
+    pub chat_id: i64,
+    /// User whose membership changed, or `None` for a chat-wide change
+    /// such as default banned rights or a full participant list.
+    pub user_id: Option<i64>,
+    /// User who caused the change, when the update carries one.
+    pub actor_id: Option<i64>,
+    /// Change date, when the update carries one.
+    pub date: Option<i32>,
+    /// Confirming qts, when the update carries one.
+    pub qts: Option<i32>,
+    /// Participant state before, when sent.
+    pub old_status: Option<&'static str>,
+    /// Participant state after, when sent.
+    pub new_status: Option<&'static str>,
+    /// Cache scopes invalidated by this change.
+    pub scopes: Vec<MemberCacheScope>,
 }
 
 /// Most difference rounds one container may trigger before its remaining
@@ -438,6 +517,98 @@ impl<S: Storage> Drop for ReconnectGuard<S> {
     }
 }
 
+/// One cached decision and the qts position it was observed at, when
+/// the caller knows it. An entry observed before a confirmed
+/// chat-member change is never served after that change.
+struct MemberCacheEntry {
+    decision: MemberCacheDecision,
+    observed_qts: Option<i32>,
+}
+
+/// Rank/mute/global-ban decision cache with confirmed-change guards.
+///
+/// Invalidation is tied to chat-member changes themselves, applied
+/// after stream state is persisted and before handler delivery, so the
+/// at-most-once crash window cannot leave a stale decision behind.
+/// Compensation (restart and catch-up) drops every entry and the
+/// account-admin filter fact: an event whose delivery was lost is
+/// treated as stale state, never as proof nothing changed. Applying
+/// compensation again with nothing refreshed in between removes
+/// nothing further, and a redelivered event cannot remove a decision
+/// observed at or after its qts.
+#[derive(Default)]
+struct MemberCache {
+    entries: HashMap<(MemberCacheScope, Option<i64>, i64), MemberCacheEntry>,
+    /// Highest participant-update qts applied per (chat, user).
+    last_participant_qts: HashMap<(i64, i64), i32>,
+    /// Highest legacy participant-list version applied per chat.
+    last_legacy_version: HashMap<i64, i32>,
+}
+
+impl MemberCache {
+    /// Drops every cached decision and the account-admin filter fact.
+    /// Returns how many decisions were removed; a second application
+    /// with nothing refreshed in between removes zero.
+    fn compensate(&mut self, dispatcher: &mut Dispatcher) -> usize {
+        let removed = self.entries.len();
+        self.entries.clear();
+        dispatcher.context.admin_chat_ids.clear();
+        removed
+    }
+
+    /// Highest confirmed participant qts for a user, across chats for
+    /// a global-ban decision or in one chat for rank/mute.
+    fn known_qts(
+        &self,
+        scope: MemberCacheScope,
+        chat_id: Option<i64>,
+        user_id: i64,
+    ) -> Option<i32> {
+        match scope {
+            MemberCacheScope::GlobalBan => self
+                .last_participant_qts
+                .iter()
+                .filter(|((_, user), _)| *user == user_id)
+                .map(|(_, qts)| *qts)
+                .max(),
+            MemberCacheScope::Rank | MemberCacheScope::Mute => {
+                chat_id.and_then(|chat| self.last_participant_qts.get(&(chat, user_id)).copied())
+            }
+        }
+    }
+}
+
+/// Validates a member-cache key against its scope: rank and mute need
+/// a chat, a global ban must not carry one, and ids must be real peers.
+fn validate_member_cache_key(
+    scope: MemberCacheScope,
+    chat_id: Option<i64>,
+    user_id: i64,
+) -> Result<(), ClientError> {
+    if user_id <= 0 {
+        return Err(ClientError::InvalidMemberCacheKey(
+            "user_id must be a positive user id",
+        ));
+    }
+    match scope {
+        MemberCacheScope::Rank | MemberCacheScope::Mute => match chat_id {
+            Some(chat) if chat < 0 => Ok(()),
+            _ => Err(ClientError::InvalidMemberCacheKey(
+                "rank and mute decisions need a chat_id",
+            )),
+        },
+        MemberCacheScope::GlobalBan => {
+            if chat_id.is_none() {
+                Ok(())
+            } else {
+                Err(ClientError::InvalidMemberCacheKey(
+                    "a global-ban decision carries no chat_id",
+                ))
+            }
+        }
+    }
+}
+
 struct Inner<S: Storage> {
     config: ClientConfig,
     storage: Mutex<S>,
@@ -456,6 +627,14 @@ struct Inner<S: Storage> {
     stopping: Mutex<bool>,
     stop_notify: Notify,
     difference_fetcher: Mutex<Option<Arc<dyn DifferenceFetcher>>>,
+    /// Rank/mute/global-ban decisions plus the confirmed-change guards
+    /// that keep a redelivered or out-of-order event from flipping a
+    /// newer cached state back to an older one.
+    member_cache: Mutex<MemberCache>,
+    /// Last difference Advance cursor applied per stream, so a
+    /// redelivered difference batch is idempotent: no handler
+    /// redelivery, no peer-fact flip back, no cache flip back.
+    advance_states: Mutex<HashMap<i64, UpdateState>>,
     /// Serializes cursor selection, difference fetching and batch
     /// application across the updates pump, startup recovery and any
     /// concurrent `recover_gaps` call, so two recoveries can never
@@ -517,6 +696,8 @@ impl<S: Storage + Send + 'static> Client<S> {
                 stopping: Mutex::new(false),
                 stop_notify: Notify::new(),
                 difference_fetcher: Mutex::new(None),
+                member_cache: Mutex::new(MemberCache::default()),
+                advance_states: Mutex::new(HashMap::new()),
                 updates_gate: Mutex::new(()),
             }),
         }
@@ -658,6 +839,17 @@ impl<S: Storage + Send + 'static> Client<S> {
         // record_authorization until a get_me slice lands.
         let mut dispatcher = self.inner.dispatcher.lock().await;
         dispatcher.context.me_id = data.user_id;
+        // Restart compensation: loading a session is a restart (and
+        // every reconnect attempt loads again), so cached protection
+        // decisions and the account-admin fact from before it are
+        // stale. A chat-member event confirmed before a crash may
+        // never have reached a handler; nothing cached predating this
+        // load is assumed current.
+        self.inner
+            .member_cache
+            .lock()
+            .await
+            .compensate(&mut dispatcher);
         Ok(data)
     }
 
@@ -1039,6 +1231,100 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok(user_id)
     }
 
+    /// Caches one observed rank, mute or global-ban decision.
+    ///
+    /// `observed_qts` is the common-stream position the decision was
+    /// observed at, when the caller knows it (for example the qts of
+    /// the chat-member event it refreshed from). A decision known to
+    /// predate a confirmed chat-member change is refused, not stored:
+    /// it returns `Ok(false)` and no stale decision can be served from
+    /// it later. A decision with no known qts is stored only while no
+    /// confirmed change for that member is known; the next confirmed
+    /// change invalidates it. Returns whether the decision was stored.
+    ///
+    /// # Errors
+    /// [`ClientError::InvalidMemberCacheKey`] when the key or decision
+    /// does not match the scope.
+    pub async fn cache_member_decision(
+        &self,
+        scope: MemberCacheScope,
+        chat_id: Option<i64>,
+        user_id: i64,
+        decision: MemberCacheDecision,
+        observed_qts: Option<i32>,
+    ) -> Result<bool, ClientError> {
+        validate_member_cache_key(scope, chat_id, user_id)?;
+        if decision.scope() != scope {
+            return Err(ClientError::InvalidMemberCacheKey(
+                "decision does not match its scope",
+            ));
+        }
+        let mut cache = self.inner.member_cache.lock().await;
+        if let Some(known_qts) = cache.known_qts(scope, chat_id, user_id)
+            && observed_qts.is_none_or(|observed| observed < known_qts)
+        {
+            return Ok(false);
+        }
+        cache.entries.insert(
+            (scope, chat_id, user_id),
+            MemberCacheEntry {
+                decision,
+                observed_qts,
+            },
+        );
+        Ok(true)
+    }
+
+    /// The cached rank, mute or global-ban decision, when one is held
+    /// and no confirmed chat-member change has invalidated it. `None`
+    /// means refresh from the server; it never means a default rank,
+    /// unmuted or unbanned decision.
+    ///
+    /// # Errors
+    /// [`ClientError::InvalidMemberCacheKey`] when the key does not
+    /// match the scope.
+    pub async fn member_decision(
+        &self,
+        scope: MemberCacheScope,
+        chat_id: Option<i64>,
+        user_id: i64,
+    ) -> Result<Option<MemberCacheDecision>, ClientError> {
+        validate_member_cache_key(scope, chat_id, user_id)?;
+        let cache = self.inner.member_cache.lock().await;
+        Ok(cache
+            .entries
+            .get(&(scope, chat_id, user_id))
+            .map(|entry| entry.decision.clone()))
+    }
+
+    /// Drops one cached decision by hand. Returns whether one was held.
+    ///
+    /// # Errors
+    /// [`ClientError::InvalidMemberCacheKey`] when the key does not
+    /// match the scope.
+    pub async fn invalidate_member_decision(
+        &self,
+        scope: MemberCacheScope,
+        chat_id: Option<i64>,
+        user_id: i64,
+    ) -> Result<bool, ClientError> {
+        validate_member_cache_key(scope, chat_id, user_id)?;
+        let mut cache = self.inner.member_cache.lock().await;
+        Ok(cache.entries.remove(&(scope, chat_id, user_id)).is_some())
+    }
+
+    /// Restart/catch-up compensation, by hand: drops every cached
+    /// rank/mute/global-ban decision and the account-admin filter fact
+    /// as stale, returning how many decisions were removed. The client
+    /// runs this itself on session load (restart and every reconnect
+    /// attempt) and before catch-up difference fetching; applying it
+    /// again with nothing refreshed in between removes zero.
+    pub async fn compensate_member_cache(&self) -> usize {
+        let mut dispatcher = self.inner.dispatcher.lock().await;
+        let mut cache = self.inner.member_cache.lock().await;
+        cache.compensate(&mut dispatcher)
+    }
+
     /// Invokes a raw TL function on the live session, mirroring
     /// Kurigram's `invoke` guard: a disconnected client refuses instead
     /// of queueing or guessing.
@@ -1100,18 +1386,13 @@ impl<S: Storage + Send + 'static> Client<S> {
             total.gaps.clear();
             for item in pending {
                 let (outcome, item_held, item_requests) = self.process_pending(item).await?;
-                total.handlers_ran += outcome.handlers_ran;
-                total.duplicates += outcome.duplicates;
-                total.handler_panics += outcome.handler_panics;
-                total.peer_cache_errors.extend(outcome.peer_cache_errors);
-                total.too_long |= outcome.too_long;
+                merge_outcome(&mut total, outcome);
                 held.extend(item_held);
                 for request in item_requests {
                     if !requests.contains(&request) {
                         requests.push(request);
                     }
                 }
-                total.gaps.extend(outcome.gaps);
             }
             if requests.is_empty() {
                 return Ok(total);
@@ -1122,6 +1403,15 @@ impl<S: Storage + Send + 'static> Client<S> {
                 // claiming recovery.
                 total.incomplete_recovery = requests;
                 return Ok(total);
+            }
+            // Catch-up compensation: a gap or too-long signal means
+            // confirmed changes may sit in the difference, including
+            // a chat-member event whose handler delivery was lost.
+            // Cached protection decisions are dropped as stale before
+            // fetching, never served across the catch-up.
+            if !total.member_cache_compensated {
+                self.compensate_member_cache().await;
+                total.member_cache_compensated = true;
             }
             // A request with nothing held is the too-long signal: the
             // difference itself is the work, so it still fetches.
@@ -1185,13 +1475,10 @@ impl<S: Storage + Send + 'static> Client<S> {
         let mut streams = self.inner.streams.lock().await;
         let mut storage = self.inner.storage.lock().await;
         let mut dispatcher = self.inner.dispatcher.lock().await;
-        // Kurigram caches container peers before dispatching. A cache
-        // write failure is reported in the outcome and delivery
-        // continues; it never holds the container.
-        cache_peers_reported(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
-
         // Container seq gates the batch; kept only when it applies
-        // cleanly, so held updates are not dropped on redelivery.
+        // cleanly, so held updates are not dropped on redelivery. The
+        // gate runs before peer caching: a duplicate container's chats
+        // predate later changes and must not flip filter facts back.
         let saved_seq_date = {
             let stream = load_stream(&mut streams, &*storage, 0)?;
             (stream.state.seq, stream.state.date)
@@ -1208,6 +1495,7 @@ impl<S: Storage + Send + 'static> Client<S> {
         )? {
             return Ok(early);
         }
+        Self::cache_container_peers(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
 
         let mut held: Vec<Pending> = Vec::new();
         let mut requests: Vec<DifferenceRequest> = Vec::new();
@@ -1229,9 +1517,8 @@ impl<S: Storage + Send + 'static> Client<S> {
                     if id == 0 {
                         common_touched = true;
                     }
-                    if !self.inner.config.no_updates {
-                        dispatch_isolated(&mut dispatcher, incoming.update, &mut outcome);
-                    }
+                    self.dispatch_accepted_update(&mut dispatcher, incoming.update, &mut outcome)
+                        .await;
                 }
                 GapCheck::Duplicate => outcome.duplicates += 1,
                 GapCheck::Gap { have, got } => {
@@ -1255,6 +1542,38 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok((outcome, held, requests))
     }
 
+    /// Caches container peers before dispatching, Kurigram's order. A
+    /// cache write failure is reported in the outcome and delivery
+    /// continues; it never holds the container.
+    fn cache_container_peers(
+        storage: &mut S,
+        dispatcher: &mut Dispatcher,
+        users: &[User],
+        chats: &[Chat],
+        outcome: &mut UpdatesOutcome,
+    ) {
+        cache_peers_reported(storage, dispatcher, users, chats, outcome);
+    }
+
+    /// Invalidates member-cache decisions for one accepted update,
+    /// then delivers it to handlers unless updates are off. The
+    /// confirmed change, not its delivery, is what makes a cached
+    /// decision stale, so invalidation runs first either way.
+    async fn dispatch_accepted_update(
+        &self,
+        dispatcher: &mut Dispatcher,
+        update: TlUpdate,
+        outcome: &mut UpdatesOutcome,
+    ) {
+        {
+            let mut member_cache = self.inner.member_cache.lock().await;
+            apply_member_cache_update(dispatcher, &mut member_cache, &update, outcome);
+        }
+        if !self.inner.config.no_updates {
+            dispatch_isolated(dispatcher, update, outcome);
+        }
+    }
+
     /// One fetched difference batch: peers cached, confirmed state
     /// persisted, then updates dispatched, in that order.
     async fn process_batch(&self, batch: DifferenceBatch) -> Result<PendingOutcome, ClientError> {
@@ -1266,6 +1585,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             DifferenceBatch::Continue { request } => Ok((outcome, Vec::new(), vec![request])),
             DifferenceBatch::DeleteStream { id } => {
                 self.inner.streams.lock().await.remove(&id);
+                self.inner.advance_states.lock().await.remove(&id);
                 self.inner
                     .storage
                     .lock()
@@ -1279,10 +1599,28 @@ impl<S: Storage + Send + 'static> Client<S> {
                 users,
                 chats,
             } => {
+                // A redelivered difference batch whose cursor is
+                // already applied is idempotent: no peer caching, no
+                // invalidation replay, no handler redelivery.
+                {
+                    let advance_states = self.inner.advance_states.lock().await;
+                    if let Some(applied) = advance_states.get(&state.id)
+                        && advance_state_dominates(applied, &state)
+                    {
+                        outcome.duplicates += updates.len();
+                        return Ok((outcome, Vec::new(), Vec::new()));
+                    }
+                }
                 let mut streams = self.inner.streams.lock().await;
                 let mut storage = self.inner.storage.lock().await;
                 let mut dispatcher = self.inner.dispatcher.lock().await;
-                cache_peers_reported(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
+                Self::cache_container_peers(
+                    &mut *storage,
+                    &mut dispatcher,
+                    &users,
+                    &chats,
+                    &mut outcome,
+                );
                 let stream = load_stream(&mut streams, &*storage, state.id)?;
                 let before = stream.state;
                 let merged = UpdateState {
@@ -1297,11 +1635,18 @@ impl<S: Storage + Send + 'static> Client<S> {
                     stream.state = before;
                     return Err(ClientError::Storage(error));
                 }
-                if !self.inner.config.no_updates {
-                    for update in updates {
-                        dispatch_isolated(&mut dispatcher, update, &mut outcome);
-                    }
+                for update in updates {
+                    // Same order as live containers: confirmed state
+                    // persisted above, invalidation next, handler
+                    // delivery last.
+                    self.dispatch_accepted_update(&mut dispatcher, update, &mut outcome)
+                        .await;
                 }
+                self.inner
+                    .advance_states
+                    .lock()
+                    .await
+                    .insert(state.id, merged);
                 Ok((outcome, Vec::new(), Vec::new()))
             }
         }
@@ -1355,6 +1700,11 @@ impl<S: Storage + Send + 'static> Client<S> {
             }) as Arc<dyn DifferenceFetcher>,
         };
         let mut total = UpdatesOutcome::default();
+        // Catch-up compensation before any difference batch applies:
+        // decisions cached before the disconnect or crash are stale,
+        // including when the fetch then fails.
+        self.compensate_member_cache().await;
+        total.member_cache_compensated = true;
         let mut requests: Vec<DifferenceRequest> = Vec::new();
         for state in states {
             let Some(pts) = state.pts else {
@@ -1390,12 +1740,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 for batch in fetcher.fetch(request).await? {
                     let (outcome, _held, batch_requests) =
                         self.process_pending(Pending::Batch(batch)).await?;
-                    total.handlers_ran += outcome.handlers_ran;
-                    total.duplicates += outcome.duplicates;
-                    total.handler_panics += outcome.handler_panics;
-                    total.peer_cache_errors.extend(outcome.peer_cache_errors);
-                    total.too_long |= outcome.too_long;
-                    total.gaps.extend(outcome.gaps);
+                    merge_outcome(&mut total, outcome);
                     for batch_request in batch_requests {
                         if !next.contains(&batch_request) {
                             next.push(batch_request);
@@ -2070,6 +2415,352 @@ fn difference_request(channel_id: i64, state: &UpdateState) -> DifferenceRequest
     }
 }
 
+/// Drops cached decisions matching one confirmed member change. An
+/// entry observed at or after `threshold_qts` already reflects the
+/// change and survives a redelivery; an entry with no known qts, or
+/// one observed before it, is stale and goes.
+fn clear_member_entries(
+    cache: &mut MemberCache,
+    chat_id: i64,
+    user_id: Option<i64>,
+    scopes: &[MemberCacheScope],
+    threshold_qts: Option<i32>,
+) {
+    cache
+        .entries
+        .retain(|(scope, entry_chat, entry_user), entry| {
+            if !scopes.contains(scope) {
+                return true;
+            }
+            if user_id.is_some_and(|user| user != *entry_user) {
+                return true;
+            }
+            let chat_matches = match scope {
+                MemberCacheScope::GlobalBan => entry_chat.is_none(),
+                MemberCacheScope::Rank | MemberCacheScope::Mute => *entry_chat == Some(chat_id),
+            };
+            if !chat_matches {
+                return true;
+            }
+            entry.observed_qts.is_some_and(|observed| {
+                threshold_qts.is_some_and(|threshold| observed >= threshold)
+            })
+        });
+}
+
+/// Applies one confirmed update to the member cache, before handler
+/// delivery. Chat-member changes invalidate the affected rank, mute
+/// and global-ban decisions; unrelated updates touch nothing. The
+/// account-admin filter fact follows the account's own new status,
+/// guarded by qts/version so a redelivered or out-of-order older
+/// change cannot flip a newer fact back.
+fn apply_member_cache_update(
+    dispatcher: &mut Dispatcher,
+    cache: &mut MemberCache,
+    update: &TlUpdate,
+    outcome: &mut UpdatesOutcome,
+) {
+    if apply_participant_member_update(dispatcher, cache, update, outcome) {
+        return;
+    }
+    if apply_legacy_member_update(dispatcher, cache, update, outcome) {
+        return;
+    }
+    match update {
+        TlUpdate::UpdateChatParticipants { participants } => {
+            apply_chat_participants_update(dispatcher, cache, participants, outcome);
+        }
+        TlUpdate::UpdateChatDefaultBannedRights { peer, .. } => {
+            // Default rights decide muting for every non-admin member,
+            // so every cached mute decision in the chat is stale.
+            let chat_id = get_peer_id(peer);
+            let scopes = vec![MemberCacheScope::Mute];
+            clear_member_entries(cache, chat_id, None, &scopes, None);
+            outcome
+                .member_cache_invalidations
+                .push(MemberCacheInvalidation {
+                    chat_id,
+                    user_id: None,
+                    actor_id: None,
+                    date: None,
+                    qts: None,
+                    old_status: None,
+                    new_status: None,
+                    scopes,
+                });
+        }
+        _ => {}
+    }
+}
+
+/// The modern participant update: old/new/actor with a confirming qts.
+fn apply_participant_member_update(
+    dispatcher: &mut Dispatcher,
+    cache: &mut MemberCache,
+    update: &TlUpdate,
+    outcome: &mut UpdatesOutcome,
+) -> bool {
+    let Some(view) = chat_member_view_of(update) else {
+        return false;
+    };
+    let scopes = vec![
+        MemberCacheScope::Rank,
+        MemberCacheScope::Mute,
+        MemberCacheScope::GlobalBan,
+    ];
+    let last_qts = cache
+        .last_participant_qts
+        .get(&(view.chat_id, view.user_id))
+        .copied();
+    let threshold = last_qts.map_or(view.qts, |last| last.max(view.qts));
+    clear_member_entries(
+        cache,
+        view.chat_id,
+        Some(view.user_id),
+        &scopes,
+        Some(threshold),
+    );
+    if dispatcher.context.me_id == Some(view.user_id) && last_qts.is_none_or(|last| view.qts > last)
+    {
+        note_membership(
+            &mut dispatcher.context.admin_chat_ids,
+            view.chat_id,
+            matches!(view.new_status, Some("admin" | "creator")),
+        );
+    }
+    let last = cache
+        .last_participant_qts
+        .entry((view.chat_id, view.user_id))
+        .or_insert(view.qts);
+    *last = (*last).max(view.qts);
+    outcome
+        .member_cache_invalidations
+        .push(MemberCacheInvalidation {
+            chat_id: view.chat_id,
+            user_id: Some(view.user_id),
+            actor_id: Some(view.actor_id),
+            date: Some(view.date),
+            qts: Some(view.qts),
+            old_status: view.old_status,
+            new_status: view.new_status,
+            scopes,
+        });
+    true
+}
+
+/// One legacy basic-group participant change, extracted with the
+/// fields it actually carries.
+struct LegacyMemberChange {
+    chat_id: i64,
+    user_id: i64,
+    actor_id: Option<i64>,
+    date: Option<i32>,
+    version: i32,
+    new_status: Option<&'static str>,
+    scopes: Vec<MemberCacheScope>,
+    admin: Option<bool>,
+}
+
+fn all_member_scopes() -> Vec<MemberCacheScope> {
+    vec![
+        MemberCacheScope::Rank,
+        MemberCacheScope::Mute,
+        MemberCacheScope::GlobalBan,
+    ]
+}
+
+/// Legacy basic-group participant updates carry a version instead of
+/// qts; they prove the same membership changes, so they invalidate
+/// the same decisions.
+fn legacy_member_change(update: &TlUpdate) -> Option<LegacyMemberChange> {
+    Some(match update {
+        TlUpdate::UpdateChatParticipantAdd {
+            chat_id,
+            user_id,
+            inviter_id,
+            date,
+            version,
+        } => LegacyMemberChange {
+            chat_id: -*chat_id,
+            user_id: *user_id,
+            actor_id: Some(*inviter_id),
+            date: Some(*date),
+            version: *version,
+            new_status: Some("member"),
+            scopes: all_member_scopes(),
+            admin: Some(false),
+        },
+        TlUpdate::UpdateChatParticipantDelete {
+            chat_id,
+            user_id,
+            version,
+        } => LegacyMemberChange {
+            chat_id: -*chat_id,
+            user_id: *user_id,
+            actor_id: None,
+            date: None,
+            version: *version,
+            new_status: Some("left"),
+            scopes: all_member_scopes(),
+            admin: Some(false),
+        },
+        TlUpdate::UpdateChatParticipantAdmin {
+            chat_id,
+            user_id,
+            is_admin,
+            version,
+        } => LegacyMemberChange {
+            chat_id: -*chat_id,
+            user_id: *user_id,
+            actor_id: None,
+            date: None,
+            version: *version,
+            new_status: Some(if *is_admin { "admin" } else { "member" }),
+            scopes: all_member_scopes(),
+            admin: Some(*is_admin),
+        },
+        TlUpdate::UpdateChatParticipantRank {
+            chat_id,
+            user_id,
+            version,
+            ..
+        } => LegacyMemberChange {
+            chat_id: -*chat_id,
+            user_id: *user_id,
+            actor_id: None,
+            date: None,
+            version: *version,
+            new_status: None,
+            scopes: vec![MemberCacheScope::Rank],
+            admin: None,
+        },
+        _ => return None,
+    })
+}
+
+fn apply_legacy_member_update(
+    dispatcher: &mut Dispatcher,
+    cache: &mut MemberCache,
+    update: &TlUpdate,
+    outcome: &mut UpdatesOutcome,
+) -> bool {
+    let Some(change) = legacy_member_change(update) else {
+        return false;
+    };
+    clear_member_entries(
+        cache,
+        change.chat_id,
+        Some(change.user_id),
+        &change.scopes,
+        None,
+    );
+    if let Some(admin) = change.admin
+        && dispatcher.context.me_id == Some(change.user_id)
+        && cache
+            .last_legacy_version
+            .get(&change.chat_id)
+            .is_none_or(|last| change.version > *last)
+    {
+        note_membership(
+            &mut dispatcher.context.admin_chat_ids,
+            change.chat_id,
+            admin,
+        );
+    }
+    let last = cache
+        .last_legacy_version
+        .entry(change.chat_id)
+        .or_insert(change.version);
+    *last = (*last).max(change.version);
+    outcome
+        .member_cache_invalidations
+        .push(MemberCacheInvalidation {
+            chat_id: change.chat_id,
+            user_id: Some(change.user_id),
+            actor_id: change.actor_id,
+            date: change.date,
+            qts: None,
+            old_status: None,
+            new_status: change.new_status,
+            scopes: change.scopes,
+        });
+    true
+}
+
+/// A full participant list: every rank/mute decision in the chat is
+/// stale, and the account-admin fact follows the account's own entry.
+fn apply_chat_participants_update(
+    dispatcher: &mut Dispatcher,
+    cache: &mut MemberCache,
+    participants: &mgngram_tl::generated::types::ChatParticipants,
+    outcome: &mut UpdatesOutcome,
+) {
+    use mgngram_tl::generated::types::ChatParticipant as CP;
+    use mgngram_tl::generated::types::ChatParticipants as P;
+    let (chat_id, version, self_admin) = match participants {
+        P::ChatParticipants {
+            chat_id,
+            participants,
+            version,
+        } => {
+            let self_admin = dispatcher.context.me_id.map(|me_id| {
+                participants.iter().any(|participant| {
+                    matches!(
+                        &**participant,
+                        CP::ChatParticipantAdmin { user_id, .. }
+                            | CP::ChatParticipantCreator { user_id, .. }
+                            if *user_id == me_id
+                    )
+                })
+            });
+            (-*chat_id, Some(*version), self_admin)
+        }
+        P::ChatParticipantsForbidden {
+            chat_id,
+            self_participant,
+        } => {
+            let self_admin = dispatcher.context.me_id.map(|_| {
+                matches!(
+                    self_participant.as_deref(),
+                    Some(CP::ChatParticipantAdmin { .. } | CP::ChatParticipantCreator { .. })
+                )
+            });
+            // The forbidden form carries no version; forbidden proves
+            // the account no longer administers the chat, so its
+            // admin fact is cleared without a version guard.
+            (-*chat_id, None, self_admin)
+        }
+    };
+    let scopes = vec![MemberCacheScope::Rank, MemberCacheScope::Mute];
+    clear_member_entries(cache, chat_id, None, &scopes, None);
+    if let Some(admin) = self_admin
+        && version.is_none_or(|version| {
+            cache
+                .last_legacy_version
+                .get(&chat_id)
+                .is_none_or(|last| version > *last)
+        })
+    {
+        note_membership(&mut dispatcher.context.admin_chat_ids, chat_id, admin);
+    }
+    if let Some(version) = version {
+        let last = cache.last_legacy_version.entry(chat_id).or_insert(version);
+        *last = (*last).max(version);
+    }
+    outcome
+        .member_cache_invalidations
+        .push(MemberCacheInvalidation {
+            chat_id,
+            user_id: None,
+            actor_id: None,
+            date: None,
+            qts: None,
+            old_status: None,
+            new_status: None,
+            scopes,
+        });
+}
+
 /// Caches container peers, reporting a write failure in the outcome
 /// instead of failing the container: delivery continues in order and
 /// the missing peers are compensated on the next container or catch-up
@@ -2163,20 +2854,28 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
             note_admin(dispatcher, -*id, *creator || admin_rights.is_some(), *left);
             Some(group_record(-*id))
         }
-        Chat::ChatForbidden { id, .. } => Some(group_record(-*id)),
+        Chat::ChatForbidden { id, .. } => {
+            // A forbidden chat proves the account no longer administers
+            // it; the stale admin fact must not survive the container.
+            note_admin(dispatcher, -*id, false, true);
+            Some(group_record(-*id))
+        }
         Chat::Channel { .. } => return channel_peer_record(dispatcher, chat),
         Chat::ChannelForbidden {
             broadcast,
             id,
             access_hash,
             ..
-        } => Some(PeerRecord {
-            id: ZERO_CHANNEL_ID - id,
-            access_hash: *access_hash,
-            peer_type: if *broadcast { "channel" } else { "supergroup" }.to_owned(),
-            phone_number: None,
-            usernames: Vec::new(),
-        }),
+        } => {
+            note_admin(dispatcher, ZERO_CHANNEL_ID - id, false, true);
+            Some(PeerRecord {
+                id: ZERO_CHANNEL_ID - id,
+                access_hash: *access_hash,
+                peer_type: if *broadcast { "channel" } else { "supergroup" }.to_owned(),
+                phone_number: None,
+                usernames: Vec::new(),
+            })
+        }
         Chat::Community {
             creator,
             left,
@@ -2206,13 +2905,16 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
         }
         Chat::CommunityForbidden {
             id, access_hash, ..
-        } => Some(PeerRecord {
-            id: ZERO_CHANNEL_ID - id,
-            access_hash: access_hash.unwrap_or(0),
-            peer_type: "community".to_owned(),
-            phone_number: None,
-            usernames: Vec::new(),
-        }),
+        } => {
+            note_admin(dispatcher, ZERO_CHANNEL_ID - id, false, true);
+            Some(PeerRecord {
+                id: ZERO_CHANNEL_ID - id,
+                access_hash: access_hash.unwrap_or(0),
+                peer_type: "community".to_owned(),
+                phone_number: None,
+                usernames: Vec::new(),
+            })
+        }
     };
     (record, false)
 }
@@ -2793,6 +3495,43 @@ fn is_persistent_timestamp(message: &str) -> bool {
 
 fn is_channel_gone(message: &str) -> bool {
     message.starts_with("CHANNEL_PRIVATE") || message.starts_with("CHANNEL_INVALID")
+}
+
+/// Whether an already-applied difference cursor covers a batch
+/// cursor: every field the batch carries is present and no newer in
+/// the applied cursor. A batch carrying a field the applied cursor
+/// lacks is never covered.
+fn advance_state_dominates(applied: &UpdateState, batch: &UpdateState) -> bool {
+    let mut any = false;
+    for (applied_field, batch_field) in [
+        (applied.pts, batch.pts),
+        (applied.qts, batch.qts),
+        (applied.seq, batch.seq),
+    ] {
+        if let Some(batch_value) = batch_field {
+            any = true;
+            if applied_field.is_none_or(|applied_value| applied_value < batch_value) {
+                return false;
+            }
+        }
+    }
+    any
+}
+
+/// Folds one pending outcome into the running total. Gaps are the
+/// caller's to clear per round; everything else accumulates, including
+/// member-cache invalidations and compensation.
+fn merge_outcome(total: &mut UpdatesOutcome, outcome: UpdatesOutcome) {
+    total.handlers_ran += outcome.handlers_ran;
+    total.duplicates += outcome.duplicates;
+    total.handler_panics += outcome.handler_panics;
+    total.peer_cache_errors.extend(outcome.peer_cache_errors);
+    total.too_long |= outcome.too_long;
+    total.gaps.extend(outcome.gaps);
+    total
+        .member_cache_invalidations
+        .extend(outcome.member_cache_invalidations);
+    total.member_cache_compensated |= outcome.member_cache_compensated;
 }
 
 /// Dispatches one update with handler-panic isolation: a panicking
@@ -5091,5 +5830,495 @@ mod tests {
         let resumed = client.resume_incomplete_recovery(outcome).await;
         assert_eq!(resumed.incomplete_recovery.len(), 0);
         assert_eq!(seen.lock().unwrap().as_slice(), ["before drop", "missed"]);
+    }
+    fn banned_rights(
+        view_messages: bool,
+        send_messages: bool,
+        until_date: i32,
+    ) -> mgngram_tl::generated::types::ChatBannedRights {
+        mgngram_tl::generated::types::ChatBannedRights::ChatBannedRights {
+            view_messages,
+            send_messages,
+            send_media: false,
+            send_stickers: false,
+            send_gifs: false,
+            send_games: false,
+            send_inline: false,
+            embed_links: false,
+            send_polls: false,
+            change_info: false,
+            invite_users: false,
+            pin_messages: false,
+            manage_topics: false,
+            send_photos: false,
+            send_videos: false,
+            send_roundvideos: false,
+            send_audios: false,
+            send_voices: false,
+            send_docs: false,
+            send_plain: false,
+            edit_rank: false,
+            send_reactions: false,
+            manage_linked_peers: false,
+            until_date,
+        }
+    }
+
+    fn restricted_channel_update(qts: i32) -> Update {
+        use mgngram_tl::generated::types::{ChannelParticipant, Peer as TlPeer};
+        Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: 55,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: Some(Box::new(ChannelParticipant::ChannelParticipant {
+                user_id: 7,
+                date: 1_700_000_000,
+                subscription_until_date: None,
+                rank: Some("member-rank".to_owned()),
+            })),
+            new_participant: Some(Box::new(ChannelParticipant::ChannelParticipantBanned {
+                left: false,
+                peer: Box::new(TlPeer::PeerUser { user_id: 7 }),
+                kicked_by: 99,
+                date: 1_700_000_100,
+                banned_rights: Box::new(banned_rights(false, true, 1_700_100_000)),
+                rank: None,
+            })),
+            invite: None,
+            qts,
+        }
+    }
+
+    fn updates_container(updates: Vec<Update>, seq: i32) -> Vec<u8> {
+        let container = Updates::Updates {
+            updates: updates.into_iter().map(Box::new).collect(),
+            users: vec![],
+            chats: vec![],
+            date: 1_700_000_100,
+            seq,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        body
+    }
+
+    async fn cache_all_decisions(client: &Client<MemoryStorage>, chat_id: i64, user_id: i64) {
+        assert!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::Rank,
+                    Some(chat_id),
+                    user_id,
+                    MemberCacheDecision::Rank(Some("admin".to_owned())),
+                    None,
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::Mute,
+                    Some(chat_id),
+                    user_id,
+                    MemberCacheDecision::Muted(false),
+                    None,
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::GlobalBan,
+                    None,
+                    user_id,
+                    MemberCacheDecision::GlobalBanned(false),
+                    None,
+                )
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_member_event_invalidates_rank_mute_and_gban_before_handlers() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let chat_id = ZERO_CHANNEL_ID - 55;
+        cache_all_decisions(&client, chat_id, 7).await;
+        // An unrelated message must not invalidate anything.
+        client
+            .process_updates_body(&message_container(101, 1, "hello"))
+            .await
+            .unwrap();
+        assert!(
+            client
+                .member_decision(MemberCacheScope::Rank, Some(chat_id), 7)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // A panicking chat-member handler cannot leave stale decisions:
+        // invalidation already ran before delivery.
+        client
+            .add_handler(
+                Handler::new(HandlerKind::ChatMemberUpdated, |_| {
+                    panic!("handler failure")
+                }),
+                0,
+            )
+            .await;
+        let outcome = client
+            .process_updates_body(&updates_container(vec![restricted_channel_update(1)], 2))
+            .await
+            .unwrap();
+        assert_eq!(outcome.handler_panics, 1);
+        assert_eq!(outcome.member_cache_invalidations.len(), 1);
+        let invalidation = &outcome.member_cache_invalidations[0];
+        assert_eq!(invalidation.chat_id, chat_id);
+        assert_eq!(invalidation.user_id, Some(7));
+        assert_eq!(invalidation.actor_id, Some(99));
+        assert_eq!(invalidation.qts, Some(1));
+        assert_eq!(invalidation.old_status, Some("member"));
+        assert_eq!(invalidation.new_status, Some("restricted"));
+        for (scope, chat) in [
+            (MemberCacheScope::Rank, Some(chat_id)),
+            (MemberCacheScope::Mute, Some(chat_id)),
+            (MemberCacheScope::GlobalBan, None),
+        ] {
+            assert_eq!(
+                client.member_decision(scope, chat, 7).await.unwrap(),
+                None,
+                "{scope:?} decision must be invalidated"
+            );
+        }
+        // A decision known to predate the confirmed change is refused,
+        // with or without a claimed qts; one observed at the change is
+        // stored.
+        assert!(
+            !client
+                .cache_member_decision(
+                    MemberCacheScope::Mute,
+                    Some(chat_id),
+                    7,
+                    MemberCacheDecision::Muted(false),
+                    None,
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .cache_member_decision(
+                    MemberCacheScope::Mute,
+                    Some(chat_id),
+                    7,
+                    MemberCacheDecision::Muted(false),
+                    Some(0),
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::Mute,
+                    Some(chat_id),
+                    7,
+                    MemberCacheDecision::Muted(true),
+                    Some(1),
+                )
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn self_demotion_clears_admin_fact_and_redelivery_keeps_newer_state() {
+        use mgngram_tl::generated::types::ChatParticipant;
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        // Account id 42 administers basic group -77.
+        {
+            let mut dispatcher = client.inner.dispatcher.lock().await;
+            dispatcher.context.admin_chat_ids.insert(-77);
+        }
+        let demotion = Update::UpdateChatParticipant {
+            chat_id: 77,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 42,
+            prev_participant: Some(Box::new(ChatParticipant::ChatParticipantAdmin {
+                user_id: 42,
+                inviter_id: 99,
+                date: 1_700_000_000,
+                rank: Some("boss".to_owned()),
+            })),
+            new_participant: Some(Box::new(ChatParticipant::ChatParticipant {
+                user_id: 42,
+                inviter_id: 99,
+                date: 1_700_000_000,
+                rank: None,
+            })),
+            invite: None,
+            qts: 5,
+        };
+        let batch = |update: Update| DifferenceBatch::Advance {
+            state: UpdateState {
+                id: 0,
+                pts: Some(101),
+                qts: Some(5),
+                date: Some(1_700_000_100),
+                seq: Some(1),
+            },
+            updates: vec![update],
+            users: vec![],
+            chats: vec![],
+        };
+        let (outcome, _, _) = client
+            .process_pending(Pending::Batch(batch(demotion.clone())))
+            .await
+            .unwrap();
+        assert_eq!(outcome.member_cache_invalidations.len(), 1);
+        assert!(
+            !client
+                .inner
+                .dispatcher
+                .lock()
+                .await
+                .context
+                .admin_chat_ids
+                .contains(&-77)
+        );
+        // Refresh after the event, then redeliver the same difference:
+        // neither the refreshed decision nor a fresher admin fact may
+        // flip back to the older state.
+        assert!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::Rank,
+                    Some(-77),
+                    42,
+                    MemberCacheDecision::Rank(None),
+                    Some(5),
+                )
+                .await
+                .unwrap()
+        );
+        {
+            let mut dispatcher = client.inner.dispatcher.lock().await;
+            dispatcher.context.admin_chat_ids.insert(-77);
+        }
+        client
+            .process_pending(Pending::Batch(batch(demotion)))
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .member_decision(MemberCacheScope::Rank, Some(-77), 42)
+                .await
+                .unwrap(),
+            Some(MemberCacheDecision::Rank(None))
+        );
+        assert!(
+            client
+                .inner
+                .dispatcher
+                .lock()
+                .await
+                .context
+                .admin_chat_ids
+                .contains(&-77)
+        );
+    }
+
+    struct AdvanceFetcher {
+        update: Update,
+    }
+
+    impl DifferenceFetcher for AdvanceFetcher {
+        fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
+            let batches = vec![DifferenceBatch::Advance {
+                state: UpdateState {
+                    id: 0,
+                    pts: Some(101),
+                    qts: Some(1),
+                    date: Some(1_700_000_100),
+                    seq: Some(2),
+                },
+                updates: vec![self.update.clone()],
+                users: vec![],
+                chats: vec![],
+            }];
+            Box::pin(async move { Ok(batches) })
+        }
+    }
+
+    #[tokio::test]
+    async fn catchup_compensation_drops_cache_after_lost_delivery() {
+        // Simulate the crash window: stream state already confirms the
+        // participant change, but no handler ever ran in this client
+        // and decisions cached before it are still held.
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[UpdateState {
+                id: 0,
+                pts: Some(101),
+                qts: Some(0),
+                date: Some(1_700_000_000),
+                seq: Some(1),
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        let chat_id = ZERO_CHANNEL_ID - 55;
+        cache_all_decisions(&client, chat_id, 7).await;
+        {
+            let mut dispatcher = client.inner.dispatcher.lock().await;
+            dispatcher.context.admin_chat_ids.insert(chat_id);
+        }
+        client
+            .set_difference_fetcher(Arc::new(AdvanceFetcher {
+                update: restricted_channel_update(1),
+            }))
+            .await;
+        let outcome = client.recover_gaps(None).await.unwrap();
+        assert!(outcome.member_cache_compensated);
+        assert_eq!(outcome.member_cache_invalidations.len(), 1);
+        for (scope, chat) in [
+            (MemberCacheScope::Rank, Some(chat_id)),
+            (MemberCacheScope::Mute, Some(chat_id)),
+            (MemberCacheScope::GlobalBan, None),
+        ] {
+            assert_eq!(client.member_decision(scope, chat, 7).await.unwrap(), None);
+        }
+        assert!(
+            !client
+                .inner
+                .dispatcher
+                .lock()
+                .await
+                .context
+                .admin_chat_ids
+                .contains(&chat_id)
+        );
+        // Compensation is idempotent with nothing refreshed between.
+        assert_eq!(client.compensate_member_cache().await, 0);
+        assert_eq!(client.compensate_member_cache().await, 0);
+    }
+
+    #[tokio::test]
+    async fn restart_load_session_compensates_member_cache() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        cache_all_decisions(&client, -77, 7).await;
+        {
+            let mut dispatcher = client.inner.dispatcher.lock().await;
+            dispatcher.context.admin_chat_ids.insert(-77);
+        }
+        client.load_session().await.unwrap();
+        assert_eq!(
+            client
+                .member_decision(MemberCacheScope::Rank, Some(-77), 7)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            !client
+                .inner
+                .dispatcher
+                .lock()
+                .await
+                .context
+                .admin_chat_ids
+                .contains(&-77)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_rank_and_default_banned_rights_invalidate() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        cache_all_decisions(&client, -77, 7).await;
+        let outcome = client
+            .process_updates_body(&updates_container(
+                vec![Update::UpdateChatParticipantRank {
+                    chat_id: 77,
+                    user_id: 7,
+                    rank: "new-rank".to_owned(),
+                    version: 2,
+                }],
+                1,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(outcome.member_cache_invalidations.len(), 1);
+        assert_eq!(
+            client
+                .member_decision(MemberCacheScope::Rank, Some(-77), 7)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            client
+                .member_decision(MemberCacheScope::Mute, Some(-77), 7)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let outcome = client
+            .process_updates_body(&updates_container(
+                vec![Update::UpdateChatDefaultBannedRights {
+                    peer: Box::new(Peer::PeerChat { chat_id: 77 }),
+                    default_banned_rights: Box::new(banned_rights(false, true, 0)),
+                    version: 3,
+                }],
+                2,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(outcome.member_cache_invalidations.len(), 1);
+        assert_eq!(outcome.member_cache_invalidations[0].user_id, None);
+        assert_eq!(
+            client
+                .member_decision(MemberCacheScope::Mute, Some(-77), 7)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn member_cache_key_validation_is_named() {
+        let client = Client::new(config(), authorized_storage());
+        assert!(matches!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::GlobalBan,
+                    Some(-77),
+                    7,
+                    MemberCacheDecision::GlobalBanned(true),
+                    None,
+                )
+                .await,
+            Err(ClientError::InvalidMemberCacheKey(_))
+        ));
+        assert!(matches!(
+            client
+                .cache_member_decision(
+                    MemberCacheScope::Rank,
+                    Some(-77),
+                    7,
+                    MemberCacheDecision::Muted(true),
+                    None,
+                )
+                .await,
+            Err(ClientError::InvalidMemberCacheKey(_))
+        ));
     }
 }
