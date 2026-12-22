@@ -529,6 +529,12 @@ impl StreamState {
     /// seq is stored after acceptance.
     pub fn apply_seq_range(&mut self, seq_start: i32, seq: i32, date: Option<i32>) -> GapCheck {
         if seq == 0 {
+            // No ordering, but the container date is still the common
+            // stream's confirmed timestamp: getDifference needs it, and
+            // Kurigram stores updates.date for every container.
+            if let Some(date) = date {
+                self.state.date = Some(self.state.date.map_or(date, |have| have.max(date)));
+            }
             return GapCheck::Applied;
         }
         match self.state.seq {
@@ -536,7 +542,13 @@ impl StreamState {
             Some(have) if seq_start > have + 1 => GapCheck::Gap { have, got: seq },
             _ => {
                 self.state.seq = Some(seq);
-                self.state.date = date.or(self.state.date);
+                // The container date is monotonic: a sequenced
+                // container must not undo a newer date an earlier
+                // seq=0 container established.
+                self.state.date = match (self.state.date, date) {
+                    (Some(have), Some(date)) => Some(have.max(date)),
+                    (have, date) => date.or(have),
+                };
                 GapCheck::Applied
             }
         }
@@ -597,6 +609,18 @@ mod tests {
         assert_eq!(stream.apply_seq(8, None), GapCheck::Gap { have: 5, got: 8 });
         assert_eq!(stream.apply_seq(6, Some(1001)), GapCheck::Applied);
         assert_eq!(stream.state.date, Some(1001));
+    }
+
+    #[test]
+    fn container_date_never_moves_backwards() {
+        let mut stream = StreamState::default();
+        assert_eq!(stream.apply_seq(1, Some(100)), GapCheck::Applied);
+        assert_eq!(stream.apply_seq(0, Some(200)), GapCheck::Applied);
+        assert_eq!(stream.state.date, Some(200));
+        // A later sequenced container with an older date must not undo
+        // the monotonic date a seq=0 container established.
+        assert_eq!(stream.apply_seq(2, Some(150)), GapCheck::Applied);
+        assert_eq!(stream.state.date, Some(200));
     }
 
     #[test]
