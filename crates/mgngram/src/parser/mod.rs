@@ -122,7 +122,10 @@ pub fn parse_html(text: &str) -> Result<ParsedText, String> {
             }
         }
         // Data run up to the next tag-like '<'.
-        let next = rest[1..].find('<').map_or(rest.len(), |pos| pos + 1);
+        let first_len = rest.chars().next().map_or(0, char::len_utf8);
+        let next = rest[first_len..]
+            .find('<')
+            .map_or(rest.len(), |pos| pos + first_len);
         let data = unescape_html(&rest[..next]);
         let units = utf16_len(&data);
         for tag in &mut open {
@@ -719,6 +722,15 @@ mod tests {
         assert_eq!(entities[2].entity_type, MessageEntityType::Code);
         // The emoji is two UTF-16 units, so code starts at 14, not 13.
         assert_eq!(entities[2].offset, 14);
+    }
+
+    #[test]
+    fn html_non_ascii_text_does_not_panic() {
+        let parsed = parse_html("\u{645}\u{631}\u{62d}\u{628}\u{627} <b>\u{1f600}</b>").unwrap();
+        assert_eq!(
+            parsed.message,
+            "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{1f600}"
+        );
     }
 
     #[test]

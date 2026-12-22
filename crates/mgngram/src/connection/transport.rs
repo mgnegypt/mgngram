@@ -13,6 +13,22 @@ use super::proxy::{Proxy, connect_via_proxy};
 use crate::crypto::aes::Ctr256;
 use crate::crypto::faketls;
 
+/// Largest packet accepted from the network. Telegram packets are far
+/// smaller; anything larger is a hostile or broken peer, and trusting the
+/// length header would let four crafted bytes force a multi-gigabyte
+/// allocation.
+const MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
+fn check_packet_length(length: usize) -> io::Result<()> {
+    if length > MAX_PACKET_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "packet length exceeds maximum",
+        ));
+    }
+    Ok(())
+}
+
 /// Which packet framing a transport speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
@@ -357,6 +373,7 @@ impl TcpTransportReceiver {
     }
 
     async fn read_decrypted(&mut self, length: usize) -> io::Result<Option<Vec<u8>>> {
+        check_packet_length(length)?;
         let mut buffer = vec![0u8; length];
         if self.fake_tls_buffer.is_some() {
             if !self.read_from_records(&mut buffer).await? {
@@ -626,6 +643,13 @@ mod tests {
     fn crc32_matches_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn packet_length_is_bounded_before_allocation() {
+        assert!(check_packet_length(MAX_PACKET_SIZE).is_ok());
+        assert!(check_packet_length(MAX_PACKET_SIZE + 1).is_err());
+        assert!(check_packet_length(usize::MAX).is_err());
     }
 
     #[test]
