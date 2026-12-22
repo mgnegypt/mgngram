@@ -100,6 +100,14 @@
   محفوظ كامل. باقي سطح Message (service actions وreactions وforward
   origin وreply markup) في دفعات جاية، وبند Message في PARITY لسه
   غير معلم.
+- دفعة باقي Message والتفاعل والكيبورد: forward origin بأنواعه
+  الخمسة، وreactions مع paid reactors، وreply header بكل ids
+  والquote والexternal reply، وreply markup بأزرار inline وreply
+  الملونة (ButtonStyle مع أيقونة custom emoji، وLINK بيفشل صراحة
+  زي Kurigram)، والرسائل المؤقتة صريحة (id صفر و
+  ephemeral_message_id والمستقبل وEphemeralMessageParameters).
+  اللي لسه بره ومعلن: service actions وباقي ميديا Message
+  الإضافية، وبند Message في PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي

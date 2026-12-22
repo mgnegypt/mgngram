@@ -611,23 +611,23 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `BotCommandScopeChatAdministrators`
 - [ ] `BotCommandScopeChatMember`
 - [ ] `BotCommandScopeDefault`
-- [ ] `CallbackGame`
+- [x] `CallbackGame`
 - [ ] `CallbackQuery`
 - [ ] `ChatBoostUpdated`
 - [ ] `ChatShared`
-- [ ] `CopyTextButton`
-- [ ] `DisabledButton`
-- [ ] `ForceReply`
+- [x] `CopyTextButton`
+- [x] `DisabledButton`
+- [x] `ForceReply`
 - [ ] `GameHighScore`
-- [ ] `InlineKeyboardButton`
-- [ ] `InlineKeyboardMarkup`
-- [ ] `KeyboardButton`
-- [ ] `KeyboardButtonPollType`
-- [ ] `KeyboardButtonRequestChat`
-- [ ] `KeyboardButtonRequestManagedBot`
-- [ ] `KeyboardButtonRequestUsers`
+- [x] `InlineKeyboardButton`
+- [x] `InlineKeyboardMarkup`
+- [x] `KeyboardButton`
+- [x] `KeyboardButtonPollType`
+- [x] `KeyboardButtonRequestChat`
+- [x] `KeyboardButtonRequestManagedBot`
+- [x] `KeyboardButtonRequestUsers`
 - [ ] `LabeledPrice`
-- [ ] `LoginUrl`
+- [x] `LoginUrl`
 - [ ] `ManagedBotUpdated`
 - [ ] `MenuButton`
 - [ ] `MenuButtonCommands`
@@ -639,21 +639,21 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `OrderInfo`
 - [ ] `PreCheckoutQuery`
 - [ ] `PurchasedPaidMedia`
-- [ ] `ReplyKeyboardMarkup`
-- [ ] `ReplyKeyboardRemove`
+- [x] `ReplyKeyboardMarkup`
+- [x] `ReplyKeyboardRemove`
 - [ ] `RichMessageButton`
 - [ ] `SentGuestMessage`
 - [ ] `SentWebAppMessage`
 - [ ] `ShippingAddress`
 - [ ] `ShippingOption`
 - [ ] `ShippingQuery`
-- [ ] `SwitchInlineQueryChosenChat`
+- [x] `SwitchInlineQueryChosenChat`
 - [ ] `TonNft`
 - [ ] `TonNftAttribute`
 - [ ] `TonWalletCard`
 - [ ] `TonWalletCardSticker`
 - [ ] `UsersShared`
-- [ ] `WebAppInfo`
+- [x] `WebAppInfo`
 - [ ] `WidgetPublicData`
 - [ ] `WidgetQuery`
 - [ ] `SharedWidgetQuery`
@@ -802,8 +802,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `DirectMessagePriceChanged`
 - [ ] `DirectMessagesTopic`
 - [x] `Document`
-- [ ] `EphemeralMessageParameters`
-- [ ] `ExternalReplyInfo`
+- [x] `EphemeralMessageParameters`
+- [x] `ExternalReplyInfo`
 - [ ] `FactCheck`
 - [x] `File`
 - [ ] `FormattedText`
@@ -838,7 +838,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `GiveawayWinners`
 - [ ] `InputChecklistTask`
 - [ ] `Invoice`
-- [ ] `LinkPreviewOptions`
+- [x] `LinkPreviewOptions`
 - [ ] `LivePhoto`
 - [ ] `Location`
 - [ ] `ManagedBotCreated`
@@ -848,13 +848,13 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Message`
 - [ ] `MessageContent`
 - [ ] `MessageEntity`
-- [ ] `MessageOrigin`
-- [ ] `MessageOriginChannel`
-- [ ] `MessageOriginChat`
-- [ ] `MessageOriginHiddenUser`
-- [ ] `MessageOriginImport`
-- [ ] `MessageOriginUser`
-- [ ] `MessageReactions`
+- [x] `MessageOrigin`
+- [x] `MessageOriginChannel`
+- [x] `MessageOriginChat`
+- [x] `MessageOriginHiddenUser`
+- [x] `MessageOriginImport`
+- [x] `MessageOriginUser`
+- [x] `MessageReactions`
 - [ ] `MyBoost`
 - [ ] `NewsfeedPosition`
 - [ ] `NewsfeedItemMessage`
@@ -872,7 +872,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PaidMessagesPriceChanged`
 - [ ] `PaidMessagesRefunded`
 - [ ] `PaidMessagesWaived`
-- [ ] `PaidReactor`
+- [x] `PaidReactor`
 - [ ] `PaymentForm`
 - [ ] `PaymentOption`
 - [ ] `PaymentResult`
@@ -883,9 +883,9 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PollOptionDeleted`
 - [ ] `PremiumGiftCode`
 - [ ] `ProximityAlertTriggered`
-- [ ] `Reaction`
+- [x] `Reaction`
 - [ ] `RefundedPayment`
-- [ ] `ReplyParameters`
+- [x] `ReplyParameters`
 - [ ] `RestrictionReason`
 - [ ] `RichBlock`
 - [ ] `RichBlockUnsupported`
@@ -964,7 +964,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `SuggestedPostPriceTon`
 - [ ] `SuggestedPostPrice`
 - [ ] `SuggestedPostRefunded`
-- [ ] `TextQuote`
+- [x] `TextQuote`
 - [x] `Thumbnail`
 - [ ] `TonConnectRequest`
 - [ ] `TonConnectRequestState`

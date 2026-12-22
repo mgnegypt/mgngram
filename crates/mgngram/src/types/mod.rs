@@ -7,11 +7,21 @@
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
 pub mod chat;
+pub mod interaction;
 pub mod media;
 pub mod message;
 pub mod user;
 
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use interaction::{
+    CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
+    EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
+    KeyboardButton, KeyboardButtonPollType, KeyboardButtonRequestChat,
+    KeyboardButtonRequestManagedBot, KeyboardButtonRequestUsers, LinkPreviewOptions, LoginUrl,
+    MessageOrigin, MessageReactions, PaidReactor, Reaction, ReplyKeyboardMarkup,
+    ReplyKeyboardRemove, ReplyMarkup, ReplyParameters, SwitchInlineQueryChosenChat, TextQuote,
+    WebAppInfo,
+};
 pub use media::{
     Animation, Audio, Document, File, MaskPosition, Photo, Sticker, StrippedThumbnail, Thumbnail,
     Video, VideoNote, Voice,
