@@ -9,20 +9,26 @@
 //! `sender_chat_id` is always derived from the raw sender peer so the
 //! fact is present even before resolution.
 //!
-//! The whole raw constructor is preserved in [`Message::raw`], so
-//! service actions, reactions, forward origin, reply markup and every
-//! other field not yet parsed by a later batch roundtrip losslessly
-//! instead of being dropped or claimed.
+//! The interaction surface (forward origin, reply header, quote,
+//! external reply, reactions, reply markup) and ephemeral messages
+//! are parsed explicitly. The whole raw constructor is preserved in
+//! [`Message::raw`], so service actions and every other field not yet
+//! parsed by a later batch roundtrip losslessly instead of being
+//! dropped or claimed.
 
 use crate::enums::MessageMediaType;
 use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::chat::Chat;
+use crate::types::interaction::{
+    ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
+};
 use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, VideoNote, Voice};
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
-    Document as RawDocument, DocumentAttribute as RawDocumentAttribute, Message as RawMessage,
-    MessageMedia as RawMessageMedia, Peer as RawPeer,
+    Document as RawDocument, DocumentAttribute as RawDocumentAttribute,
+    EphemeralMessage as RawEphemeralMessage, Message as RawMessage,
+    MessageMedia as RawMessageMedia, MessageReplyHeader as RawMessageReplyHeader, Peer as RawPeer,
 };
 
 /// A message, Kurigram's `Message` core surface.
@@ -75,8 +81,36 @@ pub struct Message {
     pub forwards: Option<i32>,
     pub ttl_period: Option<i32>,
     pub effect_id: Option<i64>,
+    pub forward_origin: Option<MessageOrigin>,
+    pub automatic_forward: bool,
+    pub from_offline: bool,
+    pub show_caption_above_media: bool,
+    pub edit_hidden: bool,
+    pub has_protected_content: bool,
+    pub legacy: bool,
+    pub unread_media: bool,
+    pub topic_message: bool,
+    pub message_thread_id: Option<i32>,
+    pub reply_to_message_id: Option<i32>,
+    pub reply_to_top_message_id: Option<i32>,
+    pub reply_to_story_id: Option<i32>,
+    pub reply_to_story_user_id: Option<i64>,
+    pub reply_to_poll_option_id: Option<String>,
+    pub reply_to_checklist_task_id: Option<i32>,
+    pub quote: Option<TextQuote>,
+    pub external_reply: Option<ExternalReplyInfo>,
+    pub link_preview_options: Option<LinkPreviewOptions>,
+    pub reactions: Option<MessageReactions>,
+    pub reply_markup: Option<ReplyMarkup>,
+    /// Ephemeral message identifier; `id` stays 0 for ephemeral
+    /// messages, exactly as Kurigram parses them.
+    pub ephemeral_message_id: Option<i32>,
+    pub receiver_user: Option<User>,
+    pub receiver_user_id: Option<i64>,
     /// Whole raw constructor as received, Kurigram's `message.raw`.
     pub raw: Option<Box<RawMessage>>,
+    /// Whole raw ephemeral constructor as received.
+    pub raw_ephemeral: Option<Box<RawEphemeralMessage>>,
 }
 
 impl Message {
@@ -120,7 +154,32 @@ impl Message {
             forwards: None,
             ttl_period: None,
             effect_id: None,
+            forward_origin: None,
+            automatic_forward: false,
+            from_offline: false,
+            show_caption_above_media: false,
+            edit_hidden: false,
+            has_protected_content: false,
+            legacy: false,
+            unread_media: false,
+            topic_message: false,
+            message_thread_id: None,
+            reply_to_message_id: None,
+            reply_to_top_message_id: None,
+            reply_to_story_id: None,
+            reply_to_story_user_id: None,
+            reply_to_poll_option_id: None,
+            reply_to_checklist_task_id: None,
+            quote: None,
+            external_reply: None,
+            link_preview_options: None,
+            reactions: None,
+            reply_markup: None,
+            ephemeral_message_id: None,
+            receiver_user: None,
+            receiver_user_id: None,
             raw: None,
+            raw_ephemeral: None,
         }
     }
 
@@ -129,6 +188,7 @@ impl Message {
     /// resolves peers before `Message._parse` finishes; pass `None`
     /// for any of them that is unresolved or does not apply.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // One arm per raw constructor, kept exhaustive.
     pub fn from_raw(
         raw: RawMessage,
         chat: Option<Chat>,
@@ -142,9 +202,17 @@ impl Message {
                 message
             }
             RawMessage::MessageService {
+                out,
+                mentioned,
+                media_unread,
+                silent,
+                post,
+                legacy,
                 id,
                 from_id,
+                reply_to,
                 date,
+                reactions,
                 ttl_period,
                 ..
             } => {
@@ -152,30 +220,52 @@ impl Message {
                 message.service = true;
                 message.date = Some(*date);
                 message.ttl_period = *ttl_period;
+                message.outgoing = *out;
+                message.mentioned = *mentioned;
+                message.unread_media = *media_unread;
+                message.silent = *silent;
+                message.post = *post;
+                message.legacy = *legacy;
                 message.sender_chat_id = sender_chat_id(from_id.as_deref());
+                if let Some(reply_to) = reply_to.as_deref() {
+                    parse_reply_header(&mut message, reply_to);
+                }
+                message.reactions = reactions
+                    .as_deref()
+                    .and_then(|reactions| MessageReactions::from_raw(reactions.clone()).ok());
                 message
             }
             RawMessage::Message {
                 out,
                 mentioned,
+                media_unread,
                 silent,
                 post,
                 from_scheduled,
+                legacy,
+                edit_hide,
                 pinned,
+                noforwards,
+                invert_media,
+                offline,
                 id,
                 from_id,
                 from_boosts_applied,
                 from_rank,
+                fwd_from,
                 via_bot_id,
+                reply_to,
                 date,
                 message: text,
                 media,
+                reply_markup,
                 entities,
                 views,
                 forwards,
                 edit_date,
                 post_author,
                 grouped_id,
+                reactions,
                 ttl_period,
                 effect,
                 ..
@@ -199,6 +289,34 @@ impl Message {
                 message.forwards = *forwards;
                 message.ttl_period = *ttl_period;
                 message.effect_id = *effect;
+                message.unread_media = *media_unread;
+                message.legacy = *legacy;
+                message.edit_hidden = *edit_hide;
+                message.has_protected_content = *noforwards;
+                message.show_caption_above_media = *invert_media;
+                message.from_offline = *offline;
+                if let Some(fwd_from) = fwd_from.as_deref() {
+                    message.forward_origin = MessageOrigin::from_raw(fwd_from.clone());
+                    // Kurigram marks automatic_forward only when the
+                    // saved-from chat is a non-megagroup channel; that
+                    // needs the resolved chat, so the raw fact stays in
+                    // forward_origin.raw and the flag is set by the
+                    // client layer, never guessed here.
+                }
+                if let Some(reply_to) = reply_to.as_deref() {
+                    parse_reply_header(&mut message, reply_to);
+                }
+                message.reactions = reactions
+                    .as_deref()
+                    .and_then(|reactions| MessageReactions::from_raw(reactions.clone()).ok());
+                message.reply_markup = reply_markup
+                    .as_deref()
+                    .map(|markup| ReplyMarkup::from_raw(markup.clone()));
+                message.link_preview_options = LinkPreviewOptions::from_media(
+                    media.as_deref(),
+                    first_url(text),
+                    Some(*invert_media),
+                );
                 let parsed_entities: Option<Vec<MessageEntity>> = entities
                     .as_ref()
                     .map(|entities| {
@@ -234,6 +352,185 @@ impl Message {
     pub fn to_raw(&self) -> Option<RawMessage> {
         self.raw.as_deref().cloned()
     }
+
+    /// Parse a raw ephemeral message, Kurigram
+    /// `_parse_ephemeral_message`: `id` is 0, the real identifier is
+    /// `ephemeral_message_id`, and the receiver is explicit.
+    #[must_use]
+    pub fn from_ephemeral_raw(
+        raw: RawEphemeralMessage,
+        chat: Option<Chat>,
+        from_user: Option<User>,
+        sender_chat: Option<Chat>,
+        receiver_user: Option<User>,
+    ) -> Self {
+        let RawEphemeralMessage::EphemeralMessage {
+            out,
+            invert_media,
+            noforwards,
+            id,
+            from_id,
+            receiver_id,
+            top_msg_id,
+            date,
+            message: text,
+            entities,
+            media,
+            reply_markup,
+            reply_to,
+            ..
+        } = &raw;
+        let mut message = Self::empty(0);
+        message.ephemeral_message_id = Some(*id);
+        message.date = Some(*date);
+        message.outgoing = *out;
+        message.show_caption_above_media = *invert_media;
+        message.has_protected_content = *noforwards;
+        message.sender_chat_id = sender_chat_id(Some(from_id));
+        message.receiver_user_id = Some(*receiver_id);
+        message.message_thread_id = *top_msg_id;
+        let parsed_entities: Option<Vec<MessageEntity>> = entities
+            .as_ref()
+            .map(|entities| {
+                entities
+                    .iter()
+                    .map(|entity| MessageEntity::from_raw((**entity).clone()))
+                    .collect()
+            })
+            .filter(|entities: &Vec<MessageEntity>| !entities.is_empty());
+        let caption_side = parse_media(&mut message, media.as_deref());
+        let body = (!text.is_empty()).then(|| text.clone());
+        if caption_side {
+            message.caption = body;
+            message.caption_entities = parsed_entities;
+        } else {
+            message.text = body;
+            message.entities = parsed_entities;
+        }
+        message.link_preview_options =
+            LinkPreviewOptions::from_media(media.as_deref(), first_url(text), None);
+        message.reply_markup = reply_markup
+            .as_deref()
+            .map(|markup| ReplyMarkup::from_raw(markup.clone()));
+        if let Some(reply_to) = reply_to.as_deref() {
+            parse_reply_header(&mut message, reply_to);
+        }
+        message.chat = chat;
+        message.from_user = from_user;
+        message.sender_chat = sender_chat;
+        message.receiver_user = receiver_user;
+        message.raw_ephemeral = Some(Box::new(raw));
+        message
+    }
+
+    /// Back to the raw ephemeral constructor, when parsed from one.
+    #[must_use]
+    pub fn to_ephemeral_raw(&self) -> Option<RawEphemeralMessage> {
+        self.raw_ephemeral.as_deref().cloned()
+    }
+}
+
+/// Kurigram `__parse_reply`: reply ids, forum thread derivation,
+/// quote and external reply from the reply header.
+fn parse_reply_header(message: &mut Message, reply_to: &RawMessageReplyHeader) {
+    match reply_to {
+        RawMessageReplyHeader::MessageReplyHeader {
+            forum_topic,
+            reply_to_msg_id,
+            reply_to_top_id,
+            todo_item_id,
+            poll_option,
+            ..
+        } => {
+            message.reply_to_message_id = *reply_to_msg_id;
+            message.reply_to_top_message_id = *reply_to_top_id;
+            message.reply_to_checklist_task_id = *todo_item_id;
+            // Kurigram decodes strictly; invalid UTF-8 stays absent
+            // here and preserved whole in the raw constructor.
+            message.reply_to_poll_option_id = poll_option
+                .as_ref()
+                .and_then(|bytes| String::from_utf8(bytes.clone()).ok());
+            if *forum_topic {
+                message.topic_message = true;
+                message.message_thread_id = Some(
+                    reply_to_top_id
+                        .filter(|id| *id != 0)
+                        .or_else(|| reply_to_msg_id.filter(|id| *id != 0))
+                        .unwrap_or(1),
+                );
+            }
+            message.quote = TextQuote::from_reply_header(reply_to);
+            message.external_reply = ExternalReplyInfo::from_reply_header(reply_to);
+        }
+        RawMessageReplyHeader::MessageReplyStoryHeader { peer, story_id } => {
+            message.reply_to_story_id = Some(*story_id);
+            message.reply_to_story_user_id = Some(get_peer_id(peer));
+        }
+    }
+}
+
+/// First URL in text, Kurigram `get_first_url` shape: scheme, dotted
+/// host, then path characters.
+fn first_url(text: &str) -> Option<String> {
+    for scheme in ["https://", "http://"] {
+        let mut start = 0;
+        while let Some(found) = text[start..].find(scheme) {
+            let begin = start + found;
+            let rest = &text[begin + scheme.len()..];
+            let host_len = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+                .unwrap_or(rest.len());
+            let host = &rest[..host_len];
+            if host.contains('.') && !host.starts_with('.') && !host.ends_with('.') {
+                let tail = &rest[host_len..];
+                let tail_len = tail
+                    .find(|c: char| {
+                        !(c.is_ascii_alphanumeric()
+                            || matches!(
+                                c,
+                                '.' | ','
+                                    | '@'
+                                    | '?'
+                                    | '^'
+                                    | '='
+                                    | '%'
+                                    | '&'
+                                    | ':'
+                                    | '/'
+                                    | '~'
+                                    | '+'
+                                    | '#'
+                                    | '-'
+                            ))
+                    })
+                    .unwrap_or(tail.len());
+                let mut url = format!("{scheme}{host}{}", &tail[..tail_len]);
+                while url.ends_with(['.', ',']) {
+                    url.pop();
+                }
+                return Some(url);
+            }
+            start = begin + scheme.len();
+        }
+    }
+    None
+}
+
+/// Media dispatch for external replies, reusing the message media
+/// classification and the batch 2 media types.
+pub(crate) fn parse_external_media(info: &mut ExternalReplyInfo, media: &RawMessageMedia) {
+    let mut probe = Message::empty(0);
+    parse_media(&mut probe, Some(media));
+    info.media_type = probe.media_type;
+    info.has_media_spoiler = probe.has_media_spoiler;
+    info.photo = probe.photo;
+    info.document = probe.document;
+    info.animation = probe.animation;
+    info.audio = probe.audio;
+    info.voice = probe.voice;
+    info.video = probe.video;
+    info.video_note = probe.video_note;
+    info.sticker = probe.sticker;
 }
 
 fn sender_chat_id(from_id: Option<&RawPeer>) -> Option<i64> {
@@ -631,6 +928,189 @@ mod tests {
         let message = Message::from_raw(raw, None, None, None);
         assert_eq!(message.media_type, Some(MessageMediaType::Voice));
         assert!(message.voice.is_some());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One raw fixture covering the whole surface.
+    fn interaction_surface_parses_from_raw() {
+        use mgngram_tl::generated::types::{
+            InlineButtonType as RawInlineButtonType, KeyboardButtonStyle as RawStyle,
+            KeyboardInlineButton as RawInlineButton, KeyboardInlineButtonRow as RawInlineRow,
+            MessageFwdHeader as RawFwd, MessageReactions as RawReactions,
+            MessageReplyHeader as RawReply, Reaction as RawReaction, ReactionCount as RawCount,
+            ReplyMarkup as RawMarkup,
+        };
+        let mut raw = raw_message(None, None, "see https://example.com/path.", None);
+        let RawMessage::Message {
+            fwd_from,
+            reply_to,
+            reactions,
+            reply_markup,
+            invert_media,
+            noforwards,
+            ..
+        } = &mut raw
+        else {
+            panic!("message expected");
+        };
+        *invert_media = true;
+        *noforwards = true;
+        *fwd_from = Some(Box::new(RawFwd::MessageFwdHeader {
+            imported: false,
+            saved_out: false,
+            from_id: Some(Box::new(RawPeer::PeerChannel { channel_id: 1234 })),
+            from_name: None,
+            date: 1_699_000_000,
+            channel_post: Some(77),
+            post_author: Some("Signer".to_owned()),
+            saved_from_peer: None,
+            saved_from_msg_id: None,
+            saved_from_id: None,
+            saved_from_name: None,
+            saved_date: None,
+            psa_type: None,
+        }));
+        *reply_to = Some(Box::new(RawReply::MessageReplyHeader {
+            reply_to_scheduled: false,
+            forum_topic: true,
+            quote: true,
+            reply_to_ephemeral: false,
+            reply_to_msg_id: Some(50),
+            reply_to_peer_id: Some(Box::new(RawPeer::PeerChannel { channel_id: 1234 })),
+            reply_from: Some(Box::new(RawFwd::MessageFwdHeader {
+                imported: false,
+                saved_out: false,
+                from_id: Some(Box::new(RawPeer::PeerUser { user_id: 42 })),
+                from_name: None,
+                date: 1_699_000_000,
+                channel_post: None,
+                post_author: None,
+                saved_from_peer: None,
+                saved_from_msg_id: None,
+                saved_from_id: None,
+                saved_from_name: None,
+                saved_date: None,
+                psa_type: None,
+            })),
+            reply_media: None,
+            reply_to_top_id: Some(10),
+            quote_text: Some("quoted".to_owned()),
+            quote_entities: None,
+            quote_offset: Some(4),
+            todo_item_id: Some(2),
+            poll_option: Some(b"opt-1".to_vec()),
+            quote_rich: None,
+        }));
+        *reactions = Some(Box::new(RawReactions::MessageReactions {
+            min: false,
+            can_see_list: true,
+            reactions_as_tags: true,
+            results: vec![Box::new(RawCount::ReactionCount {
+                chosen_order: Some(0),
+                reaction: Box::new(RawReaction::ReactionEmoji {
+                    emoticon: "fire".to_owned(),
+                }),
+                count: 5,
+            })],
+            recent_reactions: None,
+            top_reactors: None,
+        }));
+        *reply_markup = Some(Box::new(RawMarkup::ReplyInlineMarkup {
+            force_reply: false,
+            rows: vec![Box::new(RawInlineRow::KeyboardInlineButtonRow {
+                buttons: vec![Box::new(RawInlineButton::KeyboardInlineButton {
+                    style: Some(Box::new(RawStyle::KeyboardButtonStyle {
+                        bg_primary: true,
+                        bg_danger: false,
+                        bg_success: false,
+                        icon: None,
+                    })),
+                    text: "Go".to_owned(),
+                    r#type: Box::new(RawInlineButtonType::InlineButtonTypeCallback {
+                        requires_password: false,
+                        data: b"go".to_vec(),
+                    }),
+                })],
+            })],
+        }));
+        let message = Message::from_raw(raw.clone(), None, None, None);
+        let origin = message.forward_origin.as_ref().unwrap();
+        assert_eq!(origin.message_id, Some(77));
+        assert_eq!(message.reply_to_message_id, Some(50));
+        assert_eq!(message.reply_to_top_message_id, Some(10));
+        assert_eq!(message.message_thread_id, Some(10));
+        assert!(message.topic_message);
+        assert_eq!(message.reply_to_poll_option_id.as_deref(), Some("opt-1"));
+        assert_eq!(message.reply_to_checklist_task_id, Some(2));
+        let quote = message.quote.as_ref().unwrap();
+        assert_eq!(quote.text.as_deref(), Some("quoted"));
+        assert_eq!(quote.position, Some(4));
+        assert_eq!(quote.is_manual, Some(true));
+        let external = message.external_reply.as_ref().unwrap();
+        assert_eq!(external.chat_id, Some(-1_000_000_001_234));
+        assert_eq!(external.message_id, Some(50));
+        assert_eq!(external.origin.as_ref().unwrap().sender_user_id, Some(42));
+        assert_eq!(
+            message.reactions.as_ref().unwrap().reactions[0].count,
+            Some(5)
+        );
+        assert!(message.has_protected_content);
+        assert!(message.show_caption_above_media);
+        let preview = message.link_preview_options.as_ref().unwrap();
+        assert_eq!(preview.is_disabled, Some(true));
+        assert_eq!(preview.url.as_deref(), Some("https://example.com/path"));
+        let Some(crate::types::ReplyMarkup::Inline(markup)) = &message.reply_markup else {
+            panic!("inline markup expected");
+        };
+        assert_eq!(
+            markup.inline_keyboard[0][0].style,
+            crate::enums::ButtonStyle::Primary
+        );
+        assert_eq!(message.to_raw().unwrap(), raw);
+    }
+
+    #[test]
+    fn story_reply_and_ephemeral_message_are_explicit() {
+        use mgngram_tl::generated::types::MessageReplyHeader as RawReply;
+        let mut raw = raw_message(None, None, "reply", None);
+        let RawMessage::Message { reply_to, .. } = &mut raw else {
+            panic!("message expected");
+        };
+        *reply_to = Some(Box::new(RawReply::MessageReplyStoryHeader {
+            peer: Box::new(RawPeer::PeerUser { user_id: 42 }),
+            story_id: 9,
+        }));
+        let message = Message::from_raw(raw, None, None, None);
+        assert_eq!(message.reply_to_story_id, Some(9));
+        assert_eq!(message.reply_to_story_user_id, Some(42));
+
+        let ephemeral = RawEphemeralMessage::EphemeralMessage {
+            out: true,
+            welcome_template: false,
+            invert_media: false,
+            noforwards: true,
+            id: 31,
+            from_id: Box::new(RawPeer::PeerUser { user_id: 7 }),
+            peer_id: Some(Box::new(RawPeer::PeerChat { chat_id: 55 })),
+            receiver_id: 42,
+            top_msg_id: None,
+            date: 1_700_000_000,
+            message: "secret".to_owned(),
+            entities: None,
+            media: None,
+            reply_markup: None,
+            reply_to: None,
+            rich_message: None,
+            chat_instance: None,
+            anchor_msg_id: None,
+        };
+        let parsed = Message::from_ephemeral_raw(ephemeral.clone(), None, None, None, None);
+        assert_eq!(parsed.id, 0);
+        assert_eq!(parsed.ephemeral_message_id, Some(31));
+        assert_eq!(parsed.receiver_user_id, Some(42));
+        assert_eq!(parsed.text.as_deref(), Some("secret"));
+        assert!(parsed.has_protected_content);
+        assert_eq!(parsed.to_ephemeral_raw().unwrap(), ephemeral);
     }
 
     #[test]
