@@ -500,14 +500,23 @@ impl Session {
 
 /// Inflates a `gzip_packed` body, as Kurigram's reader returns the inner
 /// object directly.
+const MAX_DECOMPRESSED_SIZE: u64 = 16 * 1024 * 1024;
+
 fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
     use std::io::Read as _;
     if body.starts_with(&0x3072_cfa1u32.to_le_bytes())
         && let Ok(packed) = mgngram_tl::core::GzipPacked::from_bytes(body)
     {
-        let mut decoder = flate2::read::GzDecoder::new(&packed.packed_data[..]);
+        let decoder = flate2::read::GzDecoder::new(&packed.packed_data[..]);
         let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_ok() {
+        // Bound decompression: a small gzip_packed body must not expand
+        // without limit and exhaust memory.
+        if decoder
+            .take(MAX_DECOMPRESSED_SIZE + 1)
+            .read_to_end(&mut out)
+            .is_ok()
+            && out.len() as u64 <= MAX_DECOMPRESSED_SIZE
+        {
             return out;
         }
     }
@@ -638,5 +647,13 @@ mod tests {
         };
         assert_eq!(inflate_if_packed(&packed.to_bytes()), inner);
         assert_eq!(inflate_if_packed(&inner), inner);
+        // A gzip bomb past the cap is not inflated.
+        let big = vec![0u8; 17 * 1024 * 1024];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&big).unwrap();
+        let bomb = mgngram_tl::core::GzipPacked {
+            packed_data: encoder.finish().unwrap(),
+        };
+        assert_eq!(inflate_if_packed(&bomb.to_bytes()), bomb.to_bytes());
     }
 }
