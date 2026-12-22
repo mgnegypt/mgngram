@@ -1156,17 +1156,13 @@ impl<S: Storage + Send + 'static> Client<S> {
             ..
         } = state;
         {
+            // Same lock order as the updates pump (streams, then
+            // storage): a container landing while getState was in
+            // flight is either fully before or fully after seeding.
+            let mut streams = self.inner.streams.lock().await;
             let mut storage = self.inner.storage.lock().await;
-            if storage.get_update_states(Some(&[0]))?.is_empty() {
-                storage.set_update_states(&[UpdateState {
-                    id: 0,
-                    pts: Some(pts),
-                    qts: Some(qts),
-                    date: Some(date),
-                    seq: Some(seq),
-                }])?;
-                storage.save()?;
-            }
+            seed_common_cursor(&mut *storage, &mut streams, pts, qts, date, seq)?;
+            storage.save()?;
         }
         self.initialize().await?;
         self.inner
@@ -1439,21 +1435,7 @@ impl<S: Storage + Send + 'static> Client<S> {
         if let Pending::Batch(batch) = pending {
             return self.process_batch(batch).await;
         }
-        let (unpacked, whole_body) = match pending {
-            Pending::Body(body) => {
-                let unpacked = unpack(&body)
-                    .map_err(|error| ClientError::MalformedUpdates(error.to_string()))?;
-                (unpacked, Some(body))
-            }
-            Pending::Update(incoming) => (
-                crate::updates::UnpackedUpdates {
-                    updates: vec![incoming],
-                    ..crate::updates::UnpackedUpdates::default()
-                },
-                None,
-            ),
-            Pending::Batch(_) => unreachable!("batch handled above"),
-        };
+        let (unpacked, whole_body) = unpack_pending(pending)?;
         let crate::updates::UnpackedUpdates {
             updates,
             seq,
@@ -1483,6 +1465,12 @@ impl<S: Storage + Send + 'static> Client<S> {
             let stream = load_stream(&mut streams, &*storage, 0)?;
             (stream.state.seq, stream.state.date)
         };
+        // The container date is staged separately: per-update writes
+        // and gap requests keep the confirmed pre-batch date, and
+        // finalization persists the staged date once the outcome is
+        // known. Dropping short-form dates stored pts with date=None
+        // and restart recovery sent date=0 (DATE_EMPTY live).
+        let staged_date = max_date(saved_seq_date.1, date);
         if let Some(early) = seq_gate(
             &mut streams,
             &*storage,
@@ -1493,7 +1481,14 @@ impl<S: Storage + Send + 'static> Client<S> {
             whole_body,
             &mut outcome,
         )? {
+            // Duplicate or seq-gapped: seq/pts stay unmoved, but the
+            // container date still lands for restart recovery.
+            persist_staged_date(&mut streams, &mut *storage, saved_seq_date.1, staged_date)?;
             return Ok(early);
+        }
+        // Undo seq_gate's staged date; finalization persists it.
+        if let Some(stream) = streams.get_mut(&0) {
+            stream.state.date = saved_seq_date.1;
         }
         Self::cache_container_peers(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
 
@@ -1506,9 +1501,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             let before = stream.state;
             match stream.apply(&incoming) {
                 GapCheck::Applied => {
-                    // Persist before dispatch (Kurigram's order): a
-                    // crash cannot deliver twice; a failed write rolls
-                    // back and nothing is dispatched.
+                    // Persist before dispatch (Kurigram's order).
                     let state = stream.state;
                     if let Err(error) = storage.set_update_states(&[state]) {
                         stream.state = before;
@@ -1523,7 +1516,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 GapCheck::Duplicate => outcome.duplicates += 1,
                 GapCheck::Gap { have, got } => {
                     outcome.gaps.push((id, have, got));
-                    let request = difference_request(incoming.channel_id, &before);
+                    let request = gap_difference_request(incoming.channel_id, &before, staged_date);
                     if !requests.contains(&request) {
                         requests.push(request);
                     }
@@ -1536,6 +1529,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             &mut *storage,
             &outcome,
             saved_seq_date,
+            staged_date,
             seq.is_some() || date.is_some(),
             common_touched,
         )?;
@@ -1627,7 +1621,10 @@ impl<S: Storage + Send + 'static> Client<S> {
                     id: state.id,
                     pts: state.pts.or(before.pts),
                     qts: state.qts.or(before.qts),
-                    date: state.date.or(before.date),
+                    date: match (before.date, state.date) {
+                        (Some(have), Some(date)) => Some(have.max(date)),
+                        (have, date) => date.or(have),
+                    },
                     seq: state.seq.or(before.seq),
                 };
                 stream.state = merged;
@@ -2413,6 +2410,57 @@ fn difference_request(channel_id: i64, state: &UpdateState) -> DifferenceRequest
             pts: state.pts.unwrap_or(0),
         }
     }
+}
+
+/// The difference request for a gap, from the confirmed state. Only
+/// when no date is confirmed does the container date stand in,
+/// exactly Kurigram's short-message path, which sends updates.date
+/// with an older pts; finalization persists that same date, so
+/// restart recovery uses it too, never date=0.
+/// The later of two optional container dates; dates never move
+/// backwards.
+/// Unpacks one pending container or held update; batches are handled
+/// by the caller.
+fn unpack_pending(
+    pending: Pending,
+) -> Result<(crate::updates::UnpackedUpdates, Option<Vec<u8>>), ClientError> {
+    match pending {
+        Pending::Body(body) => {
+            let unpacked =
+                unpack(&body).map_err(|error| ClientError::MalformedUpdates(error.to_string()))?;
+            Ok((unpacked, Some(body)))
+        }
+        Pending::Update(incoming) => Ok((
+            crate::updates::UnpackedUpdates {
+                updates: vec![incoming],
+                ..crate::updates::UnpackedUpdates::default()
+            },
+            None,
+        )),
+        Pending::Batch(_) => unreachable!("batch handled above"),
+    }
+}
+
+fn max_date(have: Option<i32>, date: Option<i32>) -> Option<i32> {
+    match (have, date) {
+        (Some(have), Some(date)) => Some(have.max(date)),
+        (have, date) => date.or(have),
+    }
+}
+
+fn gap_difference_request(
+    channel_id: i64,
+    before: &UpdateState,
+    staged_date: Option<i32>,
+) -> DifferenceRequest {
+    let mut request = difference_request(channel_id, before);
+    if before.date.is_none()
+        && let DifferenceRequest::Common { date, .. } = &mut request
+        && let Some(staged) = staged_date
+    {
+        *date = staged;
+    }
+    request
 }
 
 /// Drops cached decisions matching one confirmed member change. An
@@ -3567,14 +3615,8 @@ fn seq_gate<S: Storage>(
     outcome: &mut UpdatesOutcome,
 ) -> Result<Option<PendingOutcome>, ClientError> {
     let (Some(seq_start), Some(seq)) = (seq_start, seq) else {
-        // Short forms carry a date and no seq. The date is still the
-        // common stream's confirmed timestamp for getDifference;
-        // dropping it stored pts with date=None and the restart's
-        // recover_gaps sent date=0 (DATE_EMPTY live, 2026-12-22).
-        if let Some(date) = date {
-            let stream = load_stream(streams, storage, 0)?;
-            stream.state.date = Some(stream.state.date.map_or(date, |have| have.max(date)));
-        }
+        // Short forms carry a date and no seq; the caller stages the
+        // date and finalization persists it.
         return Ok(None);
     };
     let stream = load_stream(streams, storage, 0)?;
@@ -3587,38 +3629,131 @@ fn seq_gate<S: Storage>(
         GapCheck::Gap { have, got } => {
             outcome.gaps.push((0, have, got));
             let held = whole_body.map(Pending::Body).into_iter().collect();
-            let request = difference_request(0, &stream.state);
+            let request = gap_difference_request(0, &stream.state, date);
             Ok(Some((std::mem::take(outcome), held, vec![request])))
         }
     }
 }
 
+/// Seeds the common cursor from `updates.getState` at start, filling
+/// only what storage lacks. A date-only row (a channel container
+/// landed while start awaited getState) must not suppress seeding:
+/// without pts, recovery skips the common stream entirely. A legacy
+/// row with pts but no date gets the date filled, so recovery never
+/// sends date=0. Stored pts is never overwritten and qts/date/seq
+/// only move forwards, so a container that landed after getState
+/// keeps its newer position. The in-memory stream merges the same
+/// way, or the pump would keep tracking from the unseeded state.
+fn seed_common_cursor<S: Storage>(
+    storage: &mut S,
+    streams: &mut HashMap<i64, StreamState>,
+    pts: i32,
+    qts: i32,
+    date: i32,
+    seq: i32,
+) -> Result<(), ClientError> {
+    let existing = storage
+        .get_update_states(Some(&[0]))?
+        .into_iter()
+        .next()
+        .unwrap_or(UpdateState {
+            id: 0,
+            ..UpdateState::default()
+        });
+    let merged = UpdateState {
+        id: 0,
+        pts: existing.pts.or(Some(pts)),
+        qts: Some(existing.qts.map_or(qts, |have| have.max(qts))),
+        date: Some(existing.date.map_or(date, |have| have.max(date))),
+        seq: Some(existing.seq.map_or(seq, |have| have.max(seq))),
+    };
+    if merged != existing {
+        storage.set_update_states(&[merged])?;
+    }
+    if let Some(stream) = streams.get_mut(&0) {
+        stream.state.pts = stream.state.pts.or(merged.pts);
+        stream.state.qts = match (stream.state.qts, merged.qts) {
+            (Some(have), Some(qts)) => Some(have.max(qts)),
+            (have, qts) => qts.or(have),
+        };
+        stream.state.date = match (stream.state.date, merged.date) {
+            (Some(have), Some(date)) => Some(have.max(date)),
+            (have, date) => date.or(have),
+        };
+        stream.state.seq = match (stream.state.seq, merged.seq) {
+            (Some(have), Some(seq)) => Some(have.max(seq)),
+            (have, seq) => seq.or(have),
+        };
+    }
+    Ok(())
+}
+
+/// Persists a staged container date beside the unmoved common cursor,
+/// rolling the cached date back to the last persisted one when the
+/// write fails, so an uncommitted date never leaks into later writes.
+fn persist_staged_date<S: Storage>(
+    streams: &mut HashMap<i64, StreamState>,
+    storage: &mut S,
+    saved_date: Option<i32>,
+    staged_date: Option<i32>,
+) -> Result<(), ClientError> {
+    if staged_date == saved_date {
+        return Ok(());
+    }
+    let stream = load_stream(streams, &*storage, 0)?;
+    stream.state.date = staged_date;
+    let state = stream.state;
+    if let Err(error) = storage.set_update_states(&[state]) {
+        stream.state.date = saved_date;
+        return Err(ClientError::Storage(error));
+    }
+    Ok(())
+}
+
 /// Keeps or rolls back the container seq after a batch: a gapped batch
 /// must not advance seq past held updates, in memory or in storage.
+/// The staged container date is persisted either way (monotonic,
+/// beside whatever pts is confirmed), so recovery after a restart
+/// always has a date; a failed write rolls the cached date back to
+/// the last persisted one.
 fn finalize_seq<S: Storage>(
     streams: &mut HashMap<i64, StreamState>,
     storage: &mut S,
     outcome: &UpdatesOutcome,
     saved_seq_date: (Option<i32>, Option<i32>),
+    staged_date: Option<i32>,
     had_seq_or_date: bool,
     common_touched: bool,
 ) -> Result<(), ClientError> {
-    if !outcome.gaps.is_empty()
-        && let Some(stream) = streams.get_mut(&0)
-    {
-        stream.state.seq = saved_seq_date.0;
-        stream.state.date = saved_seq_date.1;
+    if !outcome.gaps.is_empty() {
+        if let Some(stream) = streams.get_mut(&0) {
+            stream.state.seq = saved_seq_date.0;
+        }
         if common_touched {
-            // The seq rollback must reach storage too, or a restart
-            // would resume past the held updates.
+            // The seq rollback and the staged date must reach storage
+            // together, or a restart would resume past the held
+            // updates or without a date.
+            let stream = load_stream(streams, &*storage, 0)?;
+            stream.state.date = staged_date;
+            let state = stream.state;
+            if let Err(error) = storage.set_update_states(&[state]) {
+                stream.state.date = saved_seq_date.1;
+                return Err(ClientError::Storage(error));
+            }
+        } else {
+            persist_staged_date(streams, storage, saved_seq_date.1, staged_date)?;
+        }
+    } else if had_seq_or_date && (!common_touched || staged_date != saved_seq_date.1) {
+        // Seq/date advanced with no common update to carry them, or
+        // the per-update writes carried the pre-batch date and the
+        // container date still has to land.
+        persist_staged_date(streams, storage, saved_seq_date.1, staged_date)?;
+        if !common_touched && staged_date == saved_seq_date.1 {
+            // Seq advanced alone; persist it.
+            let stream = load_stream(streams, &*storage, 0)?;
             let state = stream.state;
             storage.set_update_states(&[state])?;
         }
-    } else if had_seq_or_date && !common_touched {
-        // Seq/date advanced with no common update to carry them.
-        let stream = load_stream(streams, &*storage, 0)?;
-        let state = stream.state;
-        storage.set_update_states(&[state])?;
     }
     Ok(())
 }
@@ -3802,6 +3937,374 @@ mod tests {
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].pts, Some(201));
         assert_eq!(states[0].date, Some(1_700_000_500));
+    }
+
+    fn short_message(pts: i32, date: i32) -> Vec<u8> {
+        let container = Updates::UpdateShortMessage {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            id: pts,
+            user_id: 7,
+            message: "short".to_owned(),
+            pts,
+            pts_count: 1,
+            date,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        body
+    }
+
+    fn seeded_storage(state: UpdateState) -> MemoryStorage {
+        let mut storage = authorized_storage();
+        storage.set_update_states(&[state]).unwrap();
+        storage
+    }
+
+    async fn stored_common<S: Storage>(client: &Client<S>) -> UpdateState {
+        client
+            .inner
+            .storage
+            .lock()
+            .await
+            .get_update_states(Some(&[0]))
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn gap_request_uses_confirmed_date_and_gap_persists_container_date() {
+        // Stored cursor pts=100/date=100; a short message at pts=103
+        // dated 200 gaps. The difference request must carry the
+        // confirmed date 100, while the container date 200 is persisted
+        // beside the unmoved pts so a restart's recover_gaps never
+        // sends date=0.
+        let client = Client::new(
+            config(),
+            seeded_storage(UpdateState {
+                id: 0,
+                pts: Some(100),
+                qts: Some(0),
+                date: Some(100),
+                seq: Some(1),
+            }),
+        );
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        // The empty fetch leaves the gap open across bounded rounds;
+        // every round's request must carry the confirmed date until
+        // the container date is persisted beside the unmoved pts.
+        let outcome = client
+            .process_updates_body(&short_message(103, 200))
+            .await
+            .unwrap();
+        assert_eq!(outcome.gaps, vec![(0, 100, 103)]);
+        assert_eq!(
+            requests.lock().unwrap().first(),
+            Some(&DifferenceRequest::Common {
+                pts: 100,
+                qts: 0,
+                date: 100,
+            })
+        );
+        requests.lock().unwrap().clear();
+        let stored = stored_common(&client).await;
+        assert_eq!(stored.pts, Some(100));
+        assert_eq!(stored.date, Some(200));
+    }
+
+    #[tokio::test]
+    async fn gap_without_stored_date_uses_and_persists_container_date() {
+        // Legacy row: pts stored, date never stored. The gap request
+        // fills the missing date from the container (Kurigram's short
+        // message path sends updates.date with an older pts), and the
+        // date is persisted so recover_gaps after a restart uses it
+        // instead of date=0 (DATE_EMPTY live, 2026-12-22).
+        let client = Client::new(
+            config(),
+            seeded_storage(UpdateState {
+                id: 0,
+                pts: Some(100),
+                ..UpdateState::default()
+            }),
+        );
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        client
+            .process_updates_body(&short_message(103, 200))
+            .await
+            .unwrap();
+        assert!(
+            requests.lock().unwrap().iter().all(|request| *request
+                == DifferenceRequest::Common {
+                    pts: 100,
+                    qts: -1,
+                    date: 200,
+                }),
+            "requests: {:?}",
+            requests.lock().unwrap()
+        );
+        let stored = stored_common(&client).await;
+        assert_eq!(stored.pts, Some(100));
+        assert_eq!(stored.date, Some(200));
+        // Restart recovery reads the persisted date, never 0.
+        requests.lock().unwrap().clear();
+        client.recover_gaps(None).await.unwrap();
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 100,
+                qts: 0,
+                date: 200,
+            }]
+        );
+    }
+
+    /// Storage wrapper recording update-state writes and failing them
+    /// on demand, to prove staged container dates stay out of storage
+    /// until finalization and roll back on a failed write.
+    struct StateWriteStorage {
+        inner: MemoryStorage,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        writes: Arc<StdMutex<Vec<UpdateState>>>,
+    }
+
+    impl Storage for StateWriteStorage {
+        fn open(&mut self) -> Result<(), StorageError> {
+            self.inner.open()
+        }
+        fn save(&mut self) -> Result<(), StorageError> {
+            self.inner.save()
+        }
+        fn close(&mut self) -> Result<(), StorageError> {
+            self.inner.close()
+        }
+        fn delete(&mut self) -> Result<(), StorageError> {
+            self.inner.delete()
+        }
+        fn session(&self) -> Result<SessionData, StorageError> {
+            self.inner.session()
+        }
+        fn set_session(&mut self, data: &SessionData) -> Result<(), StorageError> {
+            self.inner.set_session(data)
+        }
+        fn update_peers(
+            &mut self,
+            peers: &[crate::storage::PeerRecord],
+        ) -> Result<(), StorageError> {
+            self.inner.update_peers(peers)
+        }
+        fn get_peer_by_id(
+            &self,
+            peer_id: i64,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_id(peer_id)
+        }
+        fn get_peer_by_username(
+            &self,
+            username: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_username(username)
+        }
+        fn get_peer_by_phone_number(
+            &self,
+            phone_number: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_phone_number(phone_number)
+        }
+        fn get_update_states(&self, ids: Option<&[i64]>) -> Result<Vec<UpdateState>, StorageError> {
+            self.inner.get_update_states(ids)
+        }
+        fn set_update_states(&mut self, states: &[UpdateState]) -> Result<(), StorageError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(StorageError::Engine("state write failed".to_owned()));
+            }
+            self.writes.lock().unwrap().extend_from_slice(states);
+            self.inner.set_update_states(states)
+        }
+        fn delete_update_states(&mut self, ids: &[i64]) -> Result<(), StorageError> {
+            self.inner.delete_update_states(ids)
+        }
+    }
+
+    fn state_write_client(
+        state: UpdateState,
+    ) -> (
+        Client<StateWriteStorage>,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<StdMutex<Vec<UpdateState>>>,
+    ) {
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writes = Arc::new(StdMutex::new(Vec::new()));
+        let client = Client::new(
+            config(),
+            StateWriteStorage {
+                inner: seeded_storage(state),
+                fail: Arc::clone(&fail),
+                writes: Arc::clone(&writes),
+            },
+        );
+        (client, fail, writes)
+    }
+
+    #[tokio::test]
+    async fn staged_container_date_reaches_storage_only_at_finalization() {
+        let (client, _fail, writes) = state_write_client(UpdateState {
+            id: 0,
+            pts: Some(100),
+            date: Some(100),
+            seq: Some(1),
+            ..UpdateState::default()
+        });
+        client.load_session().await.unwrap();
+        // seq=0 container dated 1_700_000_000 carrying pts=101: the
+        // per-update write keeps the pre-batch date, finalization
+        // writes the container date.
+        client
+            .process_updates_body(&message_container(101, 0, "hello"))
+            .await
+            .unwrap();
+        let dates: Vec<Option<i32>> = writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|state| state.id == 0)
+            .map(|state| state.date)
+            .collect();
+        assert_eq!(dates, [Some(100), Some(1_700_000_000)]);
+        assert_eq!(stored_common(&client).await.date, Some(1_700_000_000));
+    }
+
+    #[tokio::test]
+    async fn failed_state_write_rolls_back_staged_date() {
+        // Short-message branch: pts=101/date=200 over stored
+        // pts=100/date=100, write fails, cache keeps date=100.
+        let (client, fail, _writes) = state_write_client(UpdateState {
+            id: 0,
+            pts: Some(100),
+            date: Some(100),
+            ..UpdateState::default()
+        });
+        client.load_session().await.unwrap();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            client
+                .process_updates_body(&short_message(101, 200))
+                .await
+                .is_err()
+        );
+        let streams = client.inner.streams.lock().await;
+        assert_eq!(streams[&0].state.pts, Some(100));
+        assert_eq!(streams[&0].state.date, Some(100));
+        drop(streams);
+
+        // seq=0 container branch: same rollback.
+        let (client, fail, _writes) = state_write_client(UpdateState {
+            id: 0,
+            pts: Some(100),
+            date: Some(100),
+            seq: Some(1),
+            ..UpdateState::default()
+        });
+        client.load_session().await.unwrap();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            client
+                .process_updates_body(&message_container(101, 0, "hello"))
+                .await
+                .is_err()
+        );
+        let streams = client.inner.streams.lock().await;
+        assert_eq!(streams[&0].state.pts, Some(100));
+        assert_eq!(streams[&0].state.date, Some(100));
+        drop(streams);
+
+        // Date-only finalization write: an empty seq=0 container dated
+        // 200 over stored date=100, write fails, cache keeps date=100.
+        let (client, fail, _writes) = state_write_client(UpdateState {
+            id: 0,
+            pts: Some(100),
+            date: Some(100),
+            seq: Some(1),
+            ..UpdateState::default()
+        });
+        client.load_session().await.unwrap();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let container = Updates::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![],
+            date: 200,
+            seq: 0,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        assert!(client.process_updates_body(&body).await.is_err());
+        let streams = client.inner.streams.lock().await;
+        assert_eq!(streams[&0].state.date, Some(100));
+    }
+
+    #[test]
+    fn start_seeding_fills_missing_cursor_fields_without_overwriting_pts() {
+        // Date-only row (a channel container landed while start awaited
+        // getState): seeding must still establish the common cursor.
+        let mut storage = seeded_storage(UpdateState {
+            id: 0,
+            date: Some(200),
+            ..UpdateState::default()
+        });
+        let mut streams: HashMap<i64, StreamState> = HashMap::new();
+        streams.insert(
+            0,
+            StreamState::new(UpdateState {
+                id: 0,
+                date: Some(200),
+                ..UpdateState::default()
+            }),
+        );
+        seed_common_cursor(&mut storage, &mut streams, 100, 7, 150, 3).unwrap();
+        let stored = storage.get_update_states(Some(&[0])).unwrap()[0];
+        assert_eq!(stored.pts, Some(100));
+        assert_eq!(stored.qts, Some(7));
+        // The newer container date survives seeding.
+        assert_eq!(stored.date, Some(200));
+        assert_eq!(stored.seq, Some(3));
+        assert_eq!(streams[&0].state.pts, Some(100));
+        assert_eq!(streams[&0].state.date, Some(200));
+
+        // Legacy row with pts but no date: seeding fills the date and
+        // never moves pts backwards to the getState answer.
+        let mut storage = seeded_storage(UpdateState {
+            id: 0,
+            pts: Some(120),
+            ..UpdateState::default()
+        });
+        let mut streams: HashMap<i64, StreamState> = HashMap::new();
+        seed_common_cursor(&mut storage, &mut streams, 100, 7, 150, 3).unwrap();
+        let stored = storage.get_update_states(Some(&[0])).unwrap()[0];
+        assert_eq!(stored.pts, Some(120));
+        assert_eq!(stored.date, Some(150));
     }
 
     #[tokio::test]
@@ -4233,7 +4736,12 @@ mod tests {
             .process_updates_body(&message_container(101, 1, "hello"))
             .await
             .unwrap();
-        assert_eq!(log.lock().unwrap().as_slice(), ["state", "handler"]);
+        // The update state lands before the handler; the staged
+        // container date lands at finalization, after it.
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["state", "handler", "state"]
+        );
     }
 
     /// Storage wrapper whose peer-cache writes always fail, to prove a
