@@ -12,6 +12,7 @@
 pub mod connection;
 pub mod crypto;
 pub mod session;
+pub mod storage;
 
 pub use mgngram_tl as tl;
 
