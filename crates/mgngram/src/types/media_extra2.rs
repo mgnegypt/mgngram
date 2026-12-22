@@ -96,7 +96,9 @@ pub struct GiveawayWinners {
     pub channel_id: i64,
     pub giveaway_message_id: i32,
     pub winners_selection_date: i32,
-    pub quantity: i32,
+    /// Winners plus unclaimed, widened so extreme server counts
+    /// cannot overflow (Kurigram's Python int is unbounded).
+    pub quantity: i64,
     pub winner_count: i32,
     pub unclaimed_prize_count: i32,
     pub winner_ids: Vec<i64>,
@@ -134,7 +136,7 @@ impl GiveawayWinners {
             channel_id: *channel_id,
             giveaway_message_id: *launch_msg_id,
             winners_selection_date: *until_date,
-            quantity: winners_count + unclaimed_count,
+            quantity: i64::from(*winners_count) + i64::from(*unclaimed_count),
             winner_count: *winners_count,
             unclaimed_prize_count: *unclaimed_count,
             winner_ids: winners.clone(),
@@ -298,7 +300,7 @@ impl Checklist {
             .map(|item| {
                 let RawTodoItem::TodoItem { id, .. } = &**item;
                 let completion = completions.as_ref().and_then(|all| {
-                    all.iter().find(|completion| {
+                    all.iter().rev().find(|completion| {
                         matches!(
                             &***completion,
                             RawTodoCompletion::TodoCompletion { id: done_id, .. }
@@ -467,5 +469,55 @@ mod tests {
         assert_eq!(checklist.tasks[1].completed_by_peer_id, Some(777));
         assert_eq!(checklist.tasks[1].completion_date, Some(1_700_000_200));
         assert_eq!(checklist.raw.as_deref(), Some(&media));
+    }
+
+    #[test]
+    fn giveaway_winners_quantity_does_not_overflow() {
+        let media = RawMessageMedia::MessageMediaGiveawayResults {
+            only_new_subscribers: false,
+            refunded: false,
+            channel_id: 999,
+            additional_peers_count: None,
+            launch_msg_id: 42,
+            winners_count: i32::MAX,
+            unclaimed_count: 1,
+            winners: vec![],
+            months: None,
+            stars: None,
+            prize_description: None,
+            until_date: 1_700_000_100,
+        };
+        let winners = GiveawayWinners::from_media(&media).expect("winners parse");
+        assert_eq!(winners.quantity, i64::from(i32::MAX) + 1);
+    }
+
+    #[test]
+    fn checklist_duplicate_completion_last_wins_like_kurigram() {
+        let media = RawMessageMedia::MessageMediaToDo {
+            todo: Box::new(RawTodoList::TodoList {
+                others_can_append: false,
+                others_can_complete: false,
+                title: Box::new(text_with_entities("List")),
+                list: vec![Box::new(RawTodoItem::TodoItem {
+                    id: 1,
+                    title: Box::new(text_with_entities("First")),
+                })],
+            }),
+            completions: Some(vec![
+                Box::new(RawTodoCompletion::TodoCompletion {
+                    id: 1,
+                    completed_by: Box::new(RawPeer::PeerUser { user_id: 111 }),
+                    date: 1_700_000_200,
+                }),
+                Box::new(RawTodoCompletion::TodoCompletion {
+                    id: 1,
+                    completed_by: Box::new(RawPeer::PeerUser { user_id: 222 }),
+                    date: 1_700_000_300,
+                }),
+            ]),
+        };
+        let checklist = Checklist::from_media(&media).expect("checklist parses");
+        assert_eq!(checklist.tasks[0].completed_by_peer_id, Some(222));
+        assert_eq!(checklist.tasks[0].completion_date, Some(1_700_000_300));
     }
 }
