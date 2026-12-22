@@ -10,6 +10,7 @@ pub mod chat;
 pub mod interaction;
 pub mod media;
 pub mod message;
+pub mod service;
 pub mod user;
 
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
@@ -27,6 +28,7 @@ pub use media::{
     Video, VideoNote, Voice,
 };
 pub use message::Message;
+pub use service::ServiceAction;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
 
 use crate::enums::MessageEntityType;

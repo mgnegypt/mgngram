@@ -10,13 +10,13 @@
 //! fact is present even before resolution.
 //!
 //! The interaction surface (forward origin, reply header, quote,
-//! external reply, reactions, reply markup) and ephemeral messages
-//! are parsed explicitly. The whole raw constructor is preserved in
-//! [`Message::raw`], so service actions and every other field not yet
-//! parsed by a later batch roundtrip losslessly instead of being
-//! dropped or claimed.
+//! external reply, reactions, reply markup), ephemeral messages,
+//! and service actions are parsed explicitly. The whole raw
+//! constructor is preserved in [`Message::raw`], so nested service
+//! types and remaining media not yet parsed by a later batch
+//! roundtrip losslessly instead of being dropped or claimed.
 
-use crate::enums::MessageMediaType;
+use crate::enums::{MessageMediaType, MessageServiceType};
 use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::chat::Chat;
@@ -24,6 +24,7 @@ use crate::types::interaction::{
     ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
 };
 use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, VideoNote, Voice};
+use crate::types::service::ServiceAction;
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
     Document as RawDocument, DocumentAttribute as RawDocumentAttribute,
@@ -62,6 +63,10 @@ pub struct Message {
     pub from_scheduled: bool,
     pub empty: bool,
     pub service: bool,
+    /// Kurigram's `service` enumeration for service messages.
+    pub service_type: Option<MessageServiceType>,
+    /// Parsed service action with its explicit core fields.
+    pub service_action: Option<ServiceAction>,
     pub media_type: Option<MessageMediaType>,
     pub has_media_spoiler: Option<bool>,
     pub text: Option<String>,
@@ -135,6 +140,8 @@ impl Message {
             from_scheduled: false,
             empty: false,
             service: false,
+            service_type: None,
+            service_action: None,
             media_type: None,
             has_media_spoiler: None,
             text: None,
@@ -195,6 +202,7 @@ impl Message {
         from_user: Option<User>,
         sender_chat: Option<Chat>,
     ) -> Self {
+        let chat_type = chat.as_ref().map(|chat| chat.chat_type);
         let mut message = match &raw {
             RawMessage::MessageEmpty { id, .. } => {
                 let mut message = Self::empty(*id);
@@ -212,12 +220,24 @@ impl Message {
                 from_id,
                 reply_to,
                 date,
+                action,
                 reactions,
                 ttl_period,
                 ..
             } => {
                 let mut message = Self::empty(*id);
                 message.service = true;
+                let from_user_id = match from_id.as_deref() {
+                    Some(RawPeer::PeerUser { user_id }) => Some(*user_id),
+                    _ => None,
+                };
+                let service_action =
+                    ServiceAction::from_raw((**action).clone(), chat_type, from_user_id);
+                message.service_type = Some(service_action.service_type);
+                if let Some(text) = &service_action.custom_action_text {
+                    message.text = Some(text.clone());
+                }
+                message.service_action = Some(service_action);
                 message.date = Some(*date);
                 message.ttl_period = *ttl_period;
                 message.outgoing = *out;
@@ -732,7 +752,8 @@ fn parse_document_media(
 mod tests {
     use super::*;
     use mgngram_tl::generated::types::{
-        MessageEntity as RawMessageEntity, PhotoSize as RawPhotoSize,
+        MessageAction as RawMessageAction, MessageEntity as RawMessageEntity,
+        PhotoSize as RawPhotoSize,
     };
 
     fn raw_message(
@@ -1126,5 +1147,36 @@ mod tests {
         );
         assert!(empty.empty);
         assert_eq!(empty.id, 3);
+    }
+
+    #[test]
+    fn service_message_carries_type_and_action() {
+        let raw = RawMessage::MessageService {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            reactions_are_possible: false,
+            silent: false,
+            post: false,
+            legacy: false,
+            id: 9,
+            from_id: Some(Box::new(RawPeer::PeerUser { user_id: 42 })),
+            peer_id: Box::new(RawPeer::PeerChat { chat_id: 55 }),
+            saved_peer_id: None,
+            reply_to: None,
+            date: 1_700_000_000,
+            action: Box::new(RawMessageAction::MessageActionChatJoinedByLink { inviter_id: 7 }),
+            reactions: None,
+            ttl_period: None,
+        };
+        let message = Message::from_raw(raw.clone(), None, None, None);
+        assert!(message.service);
+        assert_eq!(
+            message.service_type,
+            Some(MessageServiceType::NewChatMembers)
+        );
+        let action = message.service_action.as_ref().expect("service action");
+        assert_eq!(action.new_chat_member_ids, Some(vec![42]));
+        assert_eq!(message.to_raw(), Some(raw));
     }
 }
