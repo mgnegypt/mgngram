@@ -792,6 +792,10 @@ impl<S: Storage + Send + 'static> Client<S> {
         for _round in 0..=MAX_DIFFERENCE_ROUNDS {
             let mut held: Vec<Pending> = Vec::new();
             let mut requests: Vec<DifferenceRequest> = Vec::new();
+            // Gaps reported are the latest round's: a later round that
+            // closes a gap replaces it, and a gap still open when the
+            // round bound is reached stays reported.
+            total.gaps.clear();
             for item in pending {
                 let (outcome, item_held, item_requests) = self.process_pending(item).await?;
                 total.handlers_ran += outcome.handlers_ran;
@@ -804,12 +808,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                         requests.push(request);
                     }
                 }
-                // Gaps are only final once no fetcher can close them.
-                if requests.is_empty() {
-                    total.gaps.extend(outcome.gaps);
-                } else {
-                    total.gaps = outcome.gaps;
-                }
+                total.gaps.extend(outcome.gaps);
             }
             if requests.is_empty() {
                 return Ok(total);
@@ -829,7 +828,6 @@ impl<S: Storage + Send + 'static> Client<S> {
             // Difference first, then the held updates in their order.
             next.extend(held);
             pending = next;
-            total.gaps.clear();
         }
         Ok(total)
     }
@@ -2961,5 +2959,63 @@ mod tests {
             channel_id: 55,
             pts: 10,
         }));
+    }
+    struct FailingFetcher;
+    impl DifferenceFetcher for FailingFetcher {
+        fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
+            Box::pin(async { Err(ClientError::ConnectionState("difference fetch failed")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn round_bound_leaves_gap_reported_and_update_held() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .process_updates_body(&message_container(101, 1, "first"))
+            .await
+            .unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let outcome = client
+            .process_updates_body(&message_container(105, 2, "fifth"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.handlers_ran, 0);
+        assert_eq!(outcome.gaps, vec![(0, 101, 105)]);
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage.get_update_states(Some(&[0])).unwrap()[0].pts,
+            Some(101)
+        );
+    }
+
+    #[tokio::test]
+    async fn fetcher_error_leaves_confirmed_state_unchanged() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .process_updates_body(&message_container(101, 1, "first"))
+            .await
+            .unwrap();
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        assert!(matches!(
+            client
+                .process_updates_body(&message_container(105, 2, "fifth"))
+                .await,
+            Err(ClientError::ConnectionState(_))
+        ));
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage.get_update_states(Some(&[0])).unwrap()[0].pts,
+            Some(101)
+        );
     }
 }
