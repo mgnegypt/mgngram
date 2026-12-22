@@ -194,6 +194,9 @@ fn parse_param(token: &str) -> Result<Param, &'static str> {
                 .rsplit_once('.')
                 .ok_or("flag condition missing bit")?;
             let bit: u8 = bit.parse().map_err(|_| "flag bit is not a number")?;
+            if bit >= 32 {
+                return Err("flag bit does not fit in a 32-bit flag word");
+            }
             (Some(field.to_owned()), Some(bit), gated_ty)
         }
         None => (None, None, ty),
@@ -267,6 +270,12 @@ mod tests {
     fn constructor_ids_are_unique() {
         let schema = Schema::parse(MAIN_API_SCHEMA).expect("main API schema parses");
         assert_eq!(schema.by_id().len(), schema.constructors.len());
+    }
+
+    #[test]
+    fn flag_bit_must_fit_in_flag_word() {
+        assert!(Schema::parse("user#12345678 flags:# x:flags.31?long = User;").is_ok());
+        assert!(Schema::parse("user#12345678 flags:# x:flags.32?long = User;").is_err());
     }
 
     #[test]

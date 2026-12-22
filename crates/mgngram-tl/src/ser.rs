@@ -14,6 +14,10 @@ pub const BOOL_FALSE_ID: u32 = 0xbc79_9737;
 pub const BOOL_TRUE_ID: u32 = 0x9972_75b5;
 /// Constructor id of boxed `Vector`.
 pub const VECTOR_ID: u32 = 0x1cb5_c415;
+/// Maximum nesting depth accepted while deserializing TL values. Recursive
+/// schema types such as `RichText` would otherwise let a small payload
+/// overflow the stack.
+pub const MAX_DEPTH: usize = 128;
 
 /// A TL deserialization failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +32,13 @@ pub enum Error {
     InvalidUtf8,
     /// Extra bytes remained after reading a complete value.
     TrailingBytes(usize),
+    /// Nested values exceeded [`MAX_DEPTH`].
+    MaxDepthExceeded,
+    /// A vector element consumed no bytes, so the declared count cannot
+    /// be trusted to terminate.
+    NonAdvancingElement,
+    /// A `bytes` length marker of 255, which TL reserves.
+    InvalidBytesMarker,
 }
 
 impl fmt::Display for Error {
@@ -38,6 +49,11 @@ impl fmt::Display for Error {
             Error::InvalidBool(id) => write!(f, "invalid TL Bool id {id:#010x}"),
             Error::InvalidUtf8 => write!(f, "TL string is not valid UTF-8"),
             Error::TrailingBytes(n) => write!(f, "{n} trailing bytes after TL value"),
+            Error::MaxDepthExceeded => write!(f, "TL nesting deeper than {MAX_DEPTH} levels"),
+            Error::NonAdvancingElement => {
+                write!(f, "TL vector element consumed no bytes")
+            }
+            Error::InvalidBytesMarker => write!(f, "reserved TL bytes length marker 255"),
         }
     }
 }
@@ -49,13 +65,43 @@ impl std::error::Error for Error {}
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
     /// Creates a reader over `data`.
     #[must_use]
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    /// Current byte offset.
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// Enters one nesting level, rejecting values nested deeper than
+    /// [`MAX_DEPTH`]. Pair every successful call with [`Reader::leave`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MaxDepthExceeded`] past the depth cap.
+    pub fn enter(&mut self) -> Result<(), Error> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// Leaves one nesting level entered with [`Reader::enter`].
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     /// Bytes not yet consumed.
@@ -160,7 +206,16 @@ impl TlDeserialize for RawObject {
 }
 
 /// Writes a TL `bytes` value: length prefix, payload, alignment padding.
+///
+/// # Panics
+///
+/// Panics when `value` is longer than `0xffffff` bytes, the most the
+/// 3-byte TL length can carry; truncating it would corrupt the stream.
 pub fn write_bytes(out: &mut Vec<u8>, value: &[u8]) {
+    assert!(
+        value.len() <= 0x00ff_ffff,
+        "TL bytes value longer than 0xffffff bytes cannot be encoded"
+    );
     let length = value.len();
     if length <= 253 {
         #[allow(clippy::cast_possible_truncation)]
@@ -183,6 +238,9 @@ pub fn write_bytes(out: &mut Vec<u8>, value: &[u8]) {
 /// Returns [`Error::UnexpectedEof`] when the input is truncated.
 pub fn read_bytes(reader: &mut Reader<'_>) -> Result<Vec<u8>, Error> {
     let first = reader.read_exact(1)?[0];
+    if first == 255 {
+        return Err(Error::InvalidBytesMarker);
+    }
     let (length, padding) = if first == 254 {
         let raw = reader.read_exact(3)?;
         let length = usize::from(raw[0]) | usize::from(raw[1]) << 8 | usize::from(raw[2]) << 16;
@@ -214,7 +272,11 @@ pub fn read_bare_vector<T: TlDeserialize>(reader: &mut Reader<'_>) -> Result<Vec
     let count = reader.read_u32()? as usize;
     let mut values = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
+        let before = reader.position();
         values.push(T::deserialize(reader)?);
+        if reader.position() == before {
+            return Err(Error::NonAdvancingElement);
+        }
     }
     Ok(values)
 }
@@ -314,7 +376,10 @@ impl<T: TlSerialize> TlSerialize for Box<T> {
 
 impl<T: TlDeserialize> TlDeserialize for Box<T> {
     fn deserialize(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Box::new(T::deserialize(reader)?))
+        reader.enter()?;
+        let value = T::deserialize(reader);
+        reader.leave();
+        Ok(Box::new(value?))
     }
 }
 
@@ -373,6 +438,31 @@ mod tests {
         assert_eq!(&bare[..4], &3u32.to_le_bytes());
         let mut reader = Reader::new(&bare);
         assert_eq!(read_bare_vector::<i32>(&mut reader).unwrap(), numbers);
+    }
+
+    #[test]
+    fn read_bytes_rejects_reserved_255_marker() {
+        let mut data = vec![255u8];
+        data.extend_from_slice(&[1u8; 255]);
+        data.push(0);
+        let mut reader = Reader::new(&data);
+        assert!(read_bytes(&mut reader).is_err());
+    }
+
+    #[test]
+    fn bare_vector_rejects_zero_byte_elements() {
+        let mut data = 1000u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0u8; 4]);
+        let mut reader = Reader::new(&data);
+        assert!(read_bare_vector::<RawObject>(&mut reader).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "TL bytes value longer than 0xffffff")]
+    fn write_bytes_rejects_oversized_value() {
+        let value = vec![0u8; 0x0100_0000];
+        let mut out = Vec::new();
+        write_bytes(&mut out, &value);
     }
 
     #[test]

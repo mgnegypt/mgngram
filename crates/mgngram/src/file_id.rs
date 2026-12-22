@@ -21,6 +21,10 @@ pub const NO_VOLUME_AND_LOCAL_ID_MINOR: i32 = 32;
 
 const WEB_LOCATION_FLAG: i32 = 1 << 24;
 const FILE_REFERENCE_FLAG: i32 = 1 << 25;
+/// Largest accepted decoded `file_id`/`file_unique_id`, before and after
+/// RLE expansion. Real ids are a few hundred bytes; the cap only stops
+/// decompression bombs.
+pub const MAX_DECODED_FILE_ID: usize = 64 * 1024;
 
 /// Known file types, with Kurigram's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +236,10 @@ pub enum FileIdError {
     VersionOutOfRange { major: i32, minor: i32 },
     /// A TL bytes/string value longer than the 3-byte length can carry.
     ValueTooLong,
+    /// The decoded id expands past the accepted size cap.
+    DecodedTooLong,
+    /// A TL bytes length marker of 255, which TL reserves.
+    InvalidBytesMarker,
     /// `thumbnail_size` is not exactly one character.
     InvalidThumbnailSize,
     /// The stored thumbnail size is not a valid character code.
@@ -274,6 +282,8 @@ impl fmt::Display for FileIdError {
             Self::ValueTooLong => {
                 write!(f, "value longer than 0xffffff bytes cannot be encoded")
             }
+            Self::DecodedTooLong => write!(f, "decoded file_id exceeds the size cap"),
+            Self::InvalidBytesMarker => write!(f, "reserved TL bytes length marker 255"),
             Self::InvalidThumbnailSize => {
                 write!(f, "thumbnail_size must be exactly one character")
             }
@@ -349,7 +359,7 @@ impl FileId {
     /// A named [`FileIdError`] for invalid base64, truncation, or an
     /// unknown file type or thumbnail source.
     pub fn decode(file_id: &str) -> Result<Self, FileIdError> {
-        let decoded = rle_decode(&b64_decode(file_id)?);
+        let decoded = decode_bounded(file_id)?;
         let mut reader = Reader::new(&decoded);
         let major = i32::from(reader.last_byte()?);
         let (minor, body_len) = if major < 4 {
@@ -428,7 +438,7 @@ impl FileId {
     /// A named [`FileIdError`] when a field the layout requires is absent
     /// or the version is out of range.
     pub fn encode_with(&self, major: i32, minor: i32) -> Result<String, FileIdError> {
-        if !(-128..=255).contains(&major) || !(-128..=255).contains(&minor) {
+        if !(0..=255).contains(&major) || !(0..=255).contains(&minor) {
             return Err(FileIdError::VersionOutOfRange { major, minor });
         }
         let mut buffer = Vec::new();
@@ -517,7 +527,7 @@ impl FileUniqueId {
     /// type, or a type Kurigram has no decoder for (secure, encrypted,
     /// temp).
     pub fn decode(file_unique_id: &str) -> Result<Self, FileIdError> {
-        let decoded = rle_decode(&b64_decode(file_unique_id)?);
+        let decoded = decode_bounded(file_unique_id)?;
         let mut reader = Reader::new(&decoded);
         let value = reader.i32()?;
         let file_unique_type = FileUniqueType::from_value(value).ok_or_else(|| {
@@ -739,11 +749,13 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, count: usize) -> Result<&'a [u8], FileIdError> {
-        if self.pos + count > self.end {
-            return Err(FileIdError::Truncated);
-        }
-        let slice = &self.data[self.pos..self.pos + count];
-        self.pos += count;
+        let end = self
+            .pos
+            .checked_add(count)
+            .filter(|end| *end <= self.end)
+            .ok_or(FileIdError::Truncated)?;
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
         Ok(slice)
     }
 
@@ -761,7 +773,10 @@ impl<'a> Reader<'a> {
 
     fn tl_bytes(&mut self) -> Result<Vec<u8>, FileIdError> {
         let first = self.take(1)?[0];
-        let (length, padding) = if first > 253 {
+        if first == 255 {
+            return Err(FileIdError::InvalidBytesMarker);
+        }
+        let (length, padding) = if first == 254 {
             let raw = self.take(3)?;
             let length = usize::from(raw[0]) | usize::from(raw[1]) << 8 | usize::from(raw[2]) << 16;
             (length, (4 - length % 4) % 4)
@@ -832,9 +847,20 @@ pub fn rle_encode(data: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Zero-value RLE decoding, Kurigram's `rle_decode`.
-#[must_use]
-pub fn rle_decode(data: &[u8]) -> Vec<u8> {
+/// Zero-value RLE decoding, Kurigram's `rle_decode`, bounded to
+/// [`MAX_DECODED_FILE_ID`] bytes of output.
+///
+/// # Errors
+/// [`FileIdError::DecodedTooLong`] when the expansion exceeds the cap.
+pub fn rle_decode(data: &[u8]) -> Result<Vec<u8>, FileIdError> {
+    rle_decode_bounded(data, MAX_DECODED_FILE_ID)
+}
+
+/// Zero-value RLE decoding with an explicit output cap.
+///
+/// # Errors
+/// [`FileIdError::DecodedTooLong`] when the expansion exceeds `max_len`.
+pub fn rle_decode_bounded(data: &[u8], max_len: usize) -> Result<Vec<u8>, FileIdError> {
     let mut result = Vec::new();
     let mut zero = false;
     for &byte in data {
@@ -842,14 +868,33 @@ pub fn rle_decode(data: &[u8]) -> Vec<u8> {
             zero = true;
             continue;
         }
+        let added = if zero { usize::from(byte) } else { 1 };
+        if result
+            .len()
+            .checked_add(added)
+            .is_none_or(|len| len > max_len)
+        {
+            return Err(FileIdError::DecodedTooLong);
+        }
         if zero {
-            result.resize(result.len() + usize::from(byte), 0);
+            result.resize(result.len() + added, 0);
             zero = false;
         } else {
             result.push(byte);
         }
     }
-    result
+    Ok(result)
+}
+
+fn decode_bounded(file_id: &str) -> Result<Vec<u8>, FileIdError> {
+    if file_id.len() > MAX_DECODED_FILE_ID {
+        return Err(FileIdError::DecodedTooLong);
+    }
+    let raw = b64_decode(file_id)?;
+    if raw.len() > MAX_DECODED_FILE_ID {
+        return Err(FileIdError::DecodedTooLong);
+    }
+    rle_decode(&raw)
 }
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1228,7 +1273,7 @@ mod tests {
             b"hello",
             &[7u8; 300],
         ] {
-            assert_eq!(rle_decode(&rle_encode(data)), data);
+            assert_eq!(rle_decode(&rle_encode(data)).unwrap(), data);
             assert_eq!(b64_decode(&b64_encode(data)).unwrap(), data);
         }
         assert_eq!(b64_encode(b"\xfb\xff"), "-_8");
@@ -1255,6 +1300,38 @@ mod tests {
         let mut id = document(FileType::Document);
         id.file_reference = vec![9u8; 1 << 24];
         assert_eq!(id.encode(), Err(FileIdError::ValueTooLong));
+    }
+
+    #[test]
+    fn negative_version_is_rejected_on_encode() {
+        let mut id = document(FileType::Document);
+        id.major = -1;
+        assert!(id.encode().is_err());
+        let mut id = document(FileType::Document);
+        id.minor = -1;
+        assert!(id.encode().is_err());
+    }
+
+    #[test]
+    fn rle_bomb_is_rejected_on_decode() {
+        let bomb = b64_encode(&[0u8, 255].repeat(1000));
+        assert!(FileId::decode(&bomb).is_err());
+        assert!(FileUniqueId::decode(&bomb).is_err());
+    }
+
+    #[test]
+    fn tl_bytes_255_marker_is_rejected_on_decode() {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(&(WEB_LOCATION_FLAG | 5).to_le_bytes());
+        buffer.extend_from_slice(&4i32.to_le_bytes());
+        buffer.push(255);
+        buffer.extend_from_slice(&[3, 0, 0]);
+        buffer.extend_from_slice(b"abc");
+        buffer.push(0);
+        buffer.extend_from_slice(&777i64.to_le_bytes());
+        buffer.extend_from_slice(&[30, 4]);
+        let encoded = b64_encode(&rle_encode(&buffer));
+        assert!(FileId::decode(&encoded).is_err());
     }
 
     #[test]
