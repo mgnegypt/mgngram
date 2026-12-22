@@ -8,9 +8,12 @@
 // the `lib.rs` export): container `users`/`chats` peer caching
 // (Kurigram's `fetch_peers`) needs `updates::unpack` to expose them, and a
 // session stop needs a `Session` stop API; both land in a later slice.
-// Difference recovery (`getDifference`/`recover_gaps`) is likewise the
-// next slice: here a gap is detected, reported, and the affected update is
-// held back instead of being dispatched out of order or dropped silently.
+// The live `getDifference` fetcher is the catch-up slice: here the
+// injectable `DifferenceFetcher` seam, gap hold-back, bounded rounds and
+// retry order are wired and tested offline, and without a fetcher a gap
+// is reported with the update held back, never dispatched out of order
+// or dropped silently. Reconnection with backoff needs a session stop
+// API and lands with that slice.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,7 +32,7 @@ use crate::handlers::{Handler, HandlerKind};
 use crate::session::auth::{AuthKey, create_auth_key};
 use crate::session::{Session, SessionError};
 use crate::storage::{SessionData, Storage, StorageError, UpdateState, ZERO_CHANNEL_ID};
-use crate::updates::{GapCheck, StreamState, unpack};
+use crate::updates::{GapCheck, IncomingUpdate, StreamState, unpack};
 
 /// How often the storage saver flushes while initialized, mirroring
 /// Kurigram's `Client.STORAGE_SAVE_INTERVAL` (seconds).
@@ -192,6 +195,65 @@ pub struct UpdatesOutcome {
     pub gaps: Vec<(i64, i32, i32)>,
     /// The server said `updatesTooLong`: a full difference is required.
     pub too_long: bool,
+    /// Handler callbacks that panicked; each was caught and routed to
+    /// error handlers instead of killing the client.
+    pub handler_panics: usize,
+}
+
+/// Most difference rounds one container may trigger before its remaining
+/// gaps are reported as final. Declared bound: catch-up never loops
+/// forever on a server that keeps answering with holes.
+pub const MAX_DIFFERENCE_ROUNDS: usize = 3;
+
+/// A difference the client needs to close a gap, mirroring the
+/// `updates.getDifference` / `updates.getChannelDifference` inputs.
+/// Values come from the confirmed stream state, never invented; `qts`
+/// is -1 when the stream holds none, exactly Kurigram's short-message
+/// difference call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DifferenceRequest {
+    /// Common-stream difference from the confirmed state.
+    Common {
+        /// Confirmed pts.
+        pts: i32,
+        /// Confirmed qts, or -1 when none is stored.
+        qts: i32,
+        /// Confirmed date.
+        date: i32,
+    },
+    /// Channel-stream difference from the confirmed channel pts.
+    Channel {
+        /// Raw channel id.
+        channel_id: i64,
+        /// Confirmed channel pts.
+        pts: i32,
+    },
+    /// `updatesTooLong`: a full difference is required.
+    TooLong,
+}
+
+/// Fetches difference containers for a gap. Returns raw `Updates`
+/// container bodies in delivery order; the client processes them through
+/// the same gap tracking before retrying the held update. The live
+/// implementation over `getDifference` lands with the catch-up slice.
+pub trait DifferenceFetcher: Send + Sync {
+    /// Fetches the containers that close `request`'s gap.
+    ///
+    /// # Errors
+    /// Returns the fetch failure; the gap stays reported, not hidden.
+    fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_>;
+}
+
+/// The boxed future a [`DifferenceFetcher`] returns.
+pub type FetchFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Vec<Vec<u8>>, ClientError>> + Send + 'a>,
+>;
+
+/// Work waiting on a difference fetch: a whole container (seq gap or
+/// too-long) or one held update (pts/qts gap).
+enum Pending {
+    Body(Vec<u8>),
+    Update(IncomingUpdate),
 }
 
 /// Connection phase, mirroring Kurigram's `is_connected`/`is_initialized`
@@ -220,6 +282,7 @@ struct Inner<S: Storage> {
     flags: Mutex<Flags>,
     saver: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pump: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    difference_fetcher: Mutex<Option<Arc<dyn DifferenceFetcher>>>,
 }
 
 /// A Telegram client: storage, dispatcher and live session wired together,
@@ -268,6 +331,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 flags: Mutex::new(Flags::default()),
                 saver: Mutex::new(None),
                 pump: Mutex::new(None),
+                difference_fetcher: Mutex::new(None),
             }),
         }
     }
@@ -636,23 +700,109 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok(session.invoke(query).await?)
     }
 
+    /// Installs the difference fetcher used to close gaps. Without one, a
+    /// gap is reported in the outcome and the update held back; with one,
+    /// the client requests the difference, processes the returned
+    /// containers in order, then retries the held update, for at most
+    /// [`MAX_DIFFERENCE_ROUNDS`] rounds per container. The live
+    /// `getDifference` implementation lands with the catch-up slice; this
+    /// seam is its declared boundary, and tests inject recorded
+    /// containers through it.
+    pub async fn set_difference_fetcher(&self, fetcher: Arc<dyn DifferenceFetcher>) {
+        *self.inner.difference_fetcher.lock().await = Some(fetcher);
+    }
+
     /// Feeds one raw updates container body through gap tracking into the
-    /// dispatcher, persisting every stream state it advances. This is the
-    /// exact path the updates pump runs; it is public so the wiring is
-    /// testable offline with recorded containers.
+    /// dispatcher. This is the exact path the updates pump runs; it is
+    /// public so the wiring is testable offline with recorded containers.
+    ///
+    /// Delivery guarantee, mirroring Kurigram's `handle_updates` order:
+    /// an accepted update's stream state is persisted before its handlers
+    /// run, so a crash between the two cannot redeliver it to a handler
+    /// twice (at-most-once handler delivery; the state is the confirmed
+    /// record). A handler panic is caught, counted in the outcome, routed
+    /// to error handlers, and stops only the remaining groups of that
+    /// update; the client keeps processing later containers.
     ///
     /// # Errors
     /// [`ClientError::MalformedUpdates`] when the body is not a valid
-    /// `Updates` container, or the storage error.
+    /// `Updates` container, or the storage/fetcher error. A failed state
+    /// write rolls the in-memory stream back and the update is not
+    /// dispatched, so no half-updated state survives.
     pub async fn process_updates_body(&self, body: &[u8]) -> Result<UpdatesOutcome, ClientError> {
-        let unpacked =
-            unpack(body).map_err(|error| ClientError::MalformedUpdates(error.to_string()))?;
+        let mut total = UpdatesOutcome::default();
+        let mut pending: Vec<Pending> = vec![Pending::Body(body.to_vec())];
+        for _round in 0..=MAX_DIFFERENCE_ROUNDS {
+            let mut held: Vec<Pending> = Vec::new();
+            let mut requests: Vec<DifferenceRequest> = Vec::new();
+            for item in pending {
+                let (outcome, item_held, item_requests) = self.process_pending(item).await?;
+                total.handlers_ran += outcome.handlers_ran;
+                total.duplicates += outcome.duplicates;
+                total.handler_panics += outcome.handler_panics;
+                total.too_long |= outcome.too_long;
+                held.extend(item_held);
+                for request in item_requests {
+                    if !requests.contains(&request) {
+                        requests.push(request);
+                    }
+                }
+                // Gaps are only final once no fetcher can close them.
+                if requests.is_empty() {
+                    total.gaps.extend(outcome.gaps);
+                } else {
+                    total.gaps = outcome.gaps;
+                }
+            }
+            if held.is_empty() || requests.is_empty() {
+                return Ok(total);
+            }
+            let fetcher = self.inner.difference_fetcher.lock().await.clone();
+            let Some(fetcher) = fetcher else {
+                return Ok(total);
+            };
+            let mut next: Vec<Pending> = Vec::new();
+            for request in requests {
+                for container in fetcher.fetch(request).await? {
+                    next.push(Pending::Body(container));
+                }
+            }
+            // Difference first, then the held updates in their order.
+            next.extend(held);
+            pending = next;
+            total.gaps.clear();
+        }
+        Ok(total)
+    }
+
+    /// One pass over a container or a held update, without fetching.
+    /// Returns the outcome plus what a difference fetch could unblock.
+    async fn process_pending(
+        &self,
+        pending: Pending,
+    ) -> Result<(UpdatesOutcome, Vec<Pending>, Vec<DifferenceRequest>), ClientError> {
+        let (updates, seq_start, seq, date, too_long, whole_body) = match pending {
+            Pending::Body(body) => {
+                let unpacked = unpack(&body)
+                    .map_err(|error| ClientError::MalformedUpdates(error.to_string()))?;
+                (
+                    unpacked.updates,
+                    unpacked.seq_start,
+                    unpacked.seq,
+                    unpacked.date,
+                    unpacked.too_long,
+                    Some(body),
+                )
+            }
+            Pending::Update(incoming) => (vec![incoming], None, None, None, false, None),
+        };
         let mut outcome = UpdatesOutcome {
-            too_long: unpacked.too_long,
+            too_long,
             ..UpdatesOutcome::default()
         };
-        if unpacked.too_long {
-            return Ok(outcome);
+        if too_long {
+            let held = whole_body.map(Pending::Body).into_iter().collect();
+            return Ok((outcome, held, vec![DifferenceRequest::TooLong]));
         }
 
         let mut streams = self.inner.streams.lock().await;
@@ -667,36 +817,58 @@ impl<S: Storage + Send + 'static> Client<S> {
             let stream = load_stream(&mut streams, &*storage, 0)?;
             (stream.state.seq, stream.state.date)
         };
-        if let (Some(seq_start), Some(seq)) = (unpacked.seq_start, unpacked.seq) {
+        if let (Some(seq_start), Some(seq)) = (seq_start, seq) {
             let stream = load_stream(&mut streams, &*storage, 0)?;
-            match stream.apply_seq_range(seq_start, seq, unpacked.date) {
+            match stream.apply_seq_range(seq_start, seq, date) {
                 GapCheck::Applied => {}
                 GapCheck::Duplicate => {
-                    outcome.duplicates += unpacked.updates.len();
-                    return Ok(outcome);
+                    outcome.duplicates += updates.len();
+                    return Ok((outcome, Vec::new(), Vec::new()));
                 }
                 GapCheck::Gap { have, got } => {
                     outcome.gaps.push((0, have, got));
-                    return Ok(outcome);
+                    let held = whole_body.map(Pending::Body).into_iter().collect();
+                    let request = difference_request(0, &stream.state);
+                    return Ok((outcome, held, vec![request]));
                 }
             }
         }
 
-        let mut touched: Vec<i64> = Vec::new();
-        for incoming in unpacked.updates {
+        let mut held: Vec<Pending> = Vec::new();
+        let mut requests: Vec<DifferenceRequest> = Vec::new();
+        let mut common_touched = false;
+        for incoming in updates {
             let id = stream_id(incoming.channel_id);
             let stream = load_stream(&mut streams, &*storage, id)?;
+            let before = stream.state;
             match stream.apply(&incoming) {
                 GapCheck::Applied => {
-                    if !touched.contains(&id) {
-                        touched.push(id);
+                    // Persist before dispatch: the confirmed state is
+                    // written first, exactly Kurigram's order, so a
+                    // crash cannot deliver this update to a handler
+                    // twice. A failed write rolls the stream back and
+                    // nothing is dispatched.
+                    let state = stream.state;
+                    if let Err(error) = storage.set_update_states(&[state]) {
+                        stream.state = before;
+                        return Err(ClientError::Storage(error));
+                    }
+                    if id == 0 {
+                        common_touched = true;
                     }
                     if !self.inner.config.no_updates {
-                        outcome.handlers_ran += dispatcher.dispatch_update(incoming.update);
+                        dispatch_isolated(&mut dispatcher, incoming.update, &mut outcome);
                     }
                 }
                 GapCheck::Duplicate => outcome.duplicates += 1,
-                GapCheck::Gap { have, got } => outcome.gaps.push((id, have, got)),
+                GapCheck::Gap { have, got } => {
+                    outcome.gaps.push((id, have, got));
+                    let request = difference_request(incoming.channel_id, &before);
+                    if !requests.contains(&request) {
+                        requests.push(request);
+                    }
+                    held.push(Pending::Update(incoming));
+                }
             }
         }
         if !outcome.gaps.is_empty()
@@ -704,20 +876,19 @@ impl<S: Storage + Send + 'static> Client<S> {
         {
             stream.state.seq = saved_seq_date.0;
             stream.state.date = saved_seq_date.1;
+            if common_touched {
+                // The seq rollback must reach storage too, or a restart
+                // would resume past the held updates.
+                let state = stream.state;
+                storage.set_update_states(&[state])?;
+            }
+        } else if seq.is_some() && !common_touched {
+            // Seq/date advanced with no common update to carry them.
+            let stream = load_stream(&mut streams, &*storage, 0)?;
+            let state = stream.state;
+            storage.set_update_states(&[state])?;
         }
-        if unpacked.seq.is_some() && outcome.gaps.is_empty() && !touched.contains(&0) {
-            touched.push(0);
-        }
-        // Persist every advanced stream, common seq/date included, with
-        // the partial-merge semantics storage already guarantees.
-        let states: Vec<UpdateState> = touched
-            .iter()
-            .filter_map(|id| streams.get(id).map(|stream| stream.state))
-            .collect();
-        if !states.is_empty() {
-            storage.set_update_states(&states)?;
-        }
-        Ok(outcome)
+        Ok((outcome, held, requests))
     }
 
     /// Terminates an initialized client, mirroring Kurigram's
@@ -815,6 +986,42 @@ impl<S: Storage + Send + 'static> Client<S> {
             }
         });
         *self.inner.pump.lock().await = Some(pump);
+    }
+}
+
+/// The difference request that closes a gap on `channel_id`'s stream,
+/// from its confirmed state.
+fn difference_request(channel_id: i64, state: &UpdateState) -> DifferenceRequest {
+    if channel_id == 0 {
+        DifferenceRequest::Common {
+            pts: state.pts.unwrap_or(0),
+            qts: state.qts.unwrap_or(-1),
+            date: state.date.unwrap_or(0),
+        }
+    } else {
+        DifferenceRequest::Channel {
+            channel_id,
+            pts: state.pts.unwrap_or(0),
+        }
+    }
+}
+
+/// Dispatches one update with handler-panic isolation: a panicking
+/// callback is caught, counted, and routed to error handlers; it stops
+/// only the remaining groups of this update, never the client.
+fn dispatch_isolated(
+    dispatcher: &mut Dispatcher,
+    update: mgngram_tl::generated::types::Update,
+    outcome: &mut UpdatesOutcome,
+) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatcher.dispatch_update(update)
+    })) {
+        Ok(ran) => outcome.handlers_ran += ran,
+        Err(_panic) => {
+            outcome.handler_panics += 1;
+            dispatcher.dispatch_error(&crate::handlers::Event::Lifecycle);
+        }
     }
 }
 
@@ -1157,5 +1364,208 @@ mod tests {
         assert_eq!(dispatcher.context.me_id, Some(99));
         assert_eq!(dispatcher.context.me_username.as_deref(), Some("some_bot"));
         assert!(dispatcher.context.bot_ids.contains(&99));
+    }
+    fn short_container(pts: i32, text: &str) -> Vec<u8> {
+        let container = Updates::UpdateShortMessage {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            id: pts,
+            user_id: 7,
+            message: text.to_owned(),
+            pts,
+            pts_count: 1,
+            date: 1_700_000_000,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        body
+    }
+
+    struct RecordedFetcher {
+        containers: Vec<Vec<u8>>,
+        requests: Arc<StdMutex<Vec<DifferenceRequest>>>,
+    }
+
+    impl DifferenceFetcher for RecordedFetcher {
+        fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_> {
+            self.requests.lock().unwrap().push(request);
+            let containers = self.containers.clone();
+            Box::pin(async move { Ok(containers) })
+        }
+    }
+
+    #[tokio::test]
+    async fn difference_fetcher_closes_gap_in_order() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        client
+            .process_updates_body(&message_container(101, 1, "first"))
+            .await
+            .unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                containers: vec![
+                    short_container(102, "second"),
+                    short_container(103, "third"),
+                    short_container(104, "fourth"),
+                ],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let outcome = client
+            .process_updates_body(&message_container(105, 2, "fifth"))
+            .await
+            .unwrap();
+        assert!(outcome.gaps.is_empty(), "gaps: {:?}", outcome.gaps);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["first", "second", "third", "fourth", "fifth"]
+        );
+        // The request carried the confirmed state, nothing invented.
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 101,
+                qts: -1,
+                date: 1_700_000_000,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn handler_panic_is_isolated_and_counted() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, |_event| panic!("handler boom")),
+                0,
+            )
+            .await;
+        let outcome = client
+            .process_updates_body(&message_container(101, 1, "hello"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.handler_panics, 1);
+        // The client keeps processing later containers.
+        let outcome = client
+            .process_updates_body(&message_container(102, 2, "again"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.handler_panics, 1);
+        let storage = client.inner.storage.lock().await;
+        let states = storage.get_update_states(Some(&[0])).unwrap();
+        assert_eq!(states[0].pts, Some(102));
+    }
+
+    /// Storage wrapper recording the order of state writes against
+    /// handler runs, to prove persist-before-dispatch.
+    struct RecordingStorage {
+        inner: MemoryStorage,
+        log: Arc<StdMutex<Vec<&'static str>>>,
+    }
+
+    impl Storage for RecordingStorage {
+        fn open(&mut self) -> Result<(), StorageError> {
+            self.inner.open()
+        }
+        fn save(&mut self) -> Result<(), StorageError> {
+            self.inner.save()
+        }
+        fn close(&mut self) -> Result<(), StorageError> {
+            self.inner.close()
+        }
+        fn delete(&mut self) -> Result<(), StorageError> {
+            self.inner.delete()
+        }
+        fn session(&self) -> Result<SessionData, StorageError> {
+            self.inner.session()
+        }
+        fn set_session(&mut self, data: &SessionData) -> Result<(), StorageError> {
+            self.inner.set_session(data)
+        }
+        fn update_peers(
+            &mut self,
+            peers: &[crate::storage::PeerRecord],
+        ) -> Result<(), StorageError> {
+            self.inner.update_peers(peers)
+        }
+        fn get_peer_by_id(
+            &self,
+            peer_id: i64,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_id(peer_id)
+        }
+        fn get_peer_by_username(
+            &self,
+            username: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_username(username)
+        }
+        fn get_peer_by_phone_number(
+            &self,
+            phone_number: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_phone_number(phone_number)
+        }
+        fn get_update_states(&self, ids: Option<&[i64]>) -> Result<Vec<UpdateState>, StorageError> {
+            self.inner.get_update_states(ids)
+        }
+        fn set_update_states(&mut self, states: &[UpdateState]) -> Result<(), StorageError> {
+            self.log.lock().unwrap().push("state");
+            self.inner.set_update_states(states)
+        }
+        fn delete_update_states(&mut self, ids: &[i64]) -> Result<(), StorageError> {
+            self.inner.delete_update_states(ids)
+        }
+    }
+
+    #[tokio::test]
+    async fn state_is_persisted_before_handlers_run() {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let client = Client::new(
+            config(),
+            RecordingStorage {
+                inner: authorized_storage(),
+                log: Arc::clone(&log),
+            },
+        );
+        client.load_session().await.unwrap();
+        let sink = Arc::clone(&log);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |_event| {
+                    sink.lock().unwrap().push("handler");
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        client
+            .process_updates_body(&message_container(101, 1, "hello"))
+            .await
+            .unwrap();
+        assert_eq!(log.lock().unwrap().as_slice(), ["state", "handler"]);
     }
 }
