@@ -793,12 +793,12 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `CommunityChatAdded`
 - [ ] `CommunityChatJoined`
 - [ ] `CommunityChatRemoved`
-- [ ] `Contact`
+- [x] `Contact`
 - [ ] `ContactRegistered`
 - [ ] `CraftGiftResult`
 - [ ] `CraftGiftResultSuccess`
 - [ ] `CraftGiftResultFail`
-- [ ] `Dice`
+- [x] `Dice`
 - [ ] `DirectMessagePriceChanged`
 - [ ] `DirectMessagesTopic`
 - [x] `Document`
@@ -812,7 +812,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ForumTopicCreated`
 - [ ] `ForumTopicEdited`
 - [ ] `ForumTopicReopened`
-- [ ] `Game`
+- [x] `Game`
 - [ ] `GeneralForumTopicHidden`
 - [ ] `GeneralForumTopicUnhidden`
 - [ ] `Gift`
@@ -837,10 +837,10 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `GiveawayPrizeStars`
 - [ ] `GiveawayWinners`
 - [ ] `InputChecklistTask`
-- [ ] `Invoice`
+- [x] `Invoice`
 - [x] `LinkPreviewOptions`
 - [ ] `LivePhoto`
-- [ ] `Location`
+- [x] `Location`
 - [ ] `ManagedBotCreated`
 - [x] `MaskPosition`
 - [ ] `MediaArea`
@@ -877,8 +877,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PaymentOption`
 - [ ] `PaymentResult`
 - [x] `Photo`
-- [ ] `Poll`
-- [ ] `PollOption`
+- [x] `Poll`
+- [x] `PollOption`
 - [ ] `PollOptionAdded`
 - [ ] `PollOptionDeleted`
 - [ ] `PremiumGiftCode`
@@ -987,12 +987,12 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `UpgradedGiftPurchaseOffer`
 - [ ] `UpgradedGiftPurchaseOfferRejected`
 - [ ] `UpgradedGiftValueInfo`
-- [ ] `Venue`
+- [x] `Venue`
 - [x] `Video`
 - [x] `VideoNote`
 - [x] `Voice`
 - [ ] `WebAppData`
-- [ ] `WebPage`
+- [x] `WebPage`
 - [ ] `Widget`
 - [ ] `WriteAccessAllowed`
 - [ ] `Object`

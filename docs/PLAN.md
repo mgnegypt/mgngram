@@ -120,6 +120,13 @@
   وcommunity وغيرها) لدفعات جاية. اللي لسه بره ومعلن: باقي
   ميديا Message الإضافية في دفعة لوحدها، وبند Message في
   PARITY لسه غير معلم.
+- دفعة باقي ميديا Message الإضافية: Contact وLocation وVenue وDice
+  وGame وInvoice وPoll وPollOption وWebPage بحقول صريحة مربوطة في
+  Message، والraw محفوظ كامل فمفيش field بيقع في أي اتجاه، ومن
+  غير قيم مخترعة (persistent id بايتات زي ما وصل، وvoter count
+  غائب يفضل None). اللي لسه بره ومعلن: Story وGiveaway وPaidMedia
+  وChecklist وWidget وFormattedText وMessageContent لدفعات جاية،
+  وبند Message في PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي

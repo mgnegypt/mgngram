@@ -24,6 +24,7 @@ use crate::types::interaction::{
     ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
 };
 use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, VideoNote, Voice};
+use crate::types::media_extra::{Contact, Dice, Game, Invoice, Location, Poll, Venue, WebPage};
 use crate::types::service::ServiceAction;
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
@@ -81,6 +82,14 @@ pub struct Message {
     pub video: Option<Video>,
     pub video_note: Option<VideoNote>,
     pub sticker: Option<Sticker>,
+    pub contact: Option<Contact>,
+    pub location: Option<Location>,
+    pub venue: Option<Venue>,
+    pub game: Option<Game>,
+    pub invoice: Option<Invoice>,
+    pub poll: Option<Poll>,
+    pub dice: Option<Dice>,
+    pub web_page: Option<WebPage>,
     pub media_group_id: Option<i64>,
     pub views: Option<i32>,
     pub forwards: Option<i32>,
@@ -156,6 +165,14 @@ impl Message {
             video: None,
             video_note: None,
             sticker: None,
+            contact: None,
+            location: None,
+            venue: None,
+            game: None,
+            invoice: None,
+            poll: None,
+            dice: None,
+            web_page: None,
             media_group_id: None,
             views: None,
             forwards: None,
@@ -620,34 +637,42 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
         }
         RawMessageMedia::MessageMediaWebPage { .. } => {
             message.media_type = Some(MessageMediaType::WebPage);
+            message.web_page = WebPage::from_media(media);
             false
         }
         RawMessageMedia::MessageMediaGeo { .. } | RawMessageMedia::MessageMediaGeoLive { .. } => {
             message.media_type = Some(MessageMediaType::Location);
+            message.location = Location::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaContact { .. } => {
             message.media_type = Some(MessageMediaType::Contact);
+            message.contact = Contact::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaVenue { .. } => {
             message.media_type = Some(MessageMediaType::Venue);
+            message.venue = Venue::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaGame { .. } => {
             message.media_type = Some(MessageMediaType::Game);
+            message.game = Game::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaInvoice { .. } => {
             message.media_type = Some(MessageMediaType::Invoice);
+            message.invoice = Invoice::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaPoll { .. } => {
             message.media_type = Some(MessageMediaType::Poll);
+            message.poll = Poll::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaDice { .. } => {
             message.media_type = Some(MessageMediaType::Dice);
+            message.dice = Dice::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaStory { .. } => {
