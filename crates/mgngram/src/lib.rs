@@ -9,6 +9,9 @@
 //! Nothing is claimed done there until its Rust equivalent is implemented
 //! and tested.
 
+pub mod connection;
+pub mod crypto;
+
 pub use mgngram_tl as tl;
 
 /// TL layer this build targets.

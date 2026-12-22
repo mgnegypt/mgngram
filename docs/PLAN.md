@@ -24,12 +24,16 @@
 - الأنواع الخاصة اللي Kurigram بتعالجها يدويًا: Bool وVector وbytes وstring،
   وكمان FutureSalts وMessage وMsgContainer وGzipPacked.
 
-## المرحلة 2: التشفير والنقل
+## المرحلة 2: التشفير والنقل — خلصت
 
-- AES-IGE وAES-CTR، وRSA، وDiffie-Hellman، وSHA1 وSHA256، واشتقاق مفاتيح MTProto.
-- نقل TCP: abridged وintermediate وpadded وobfuscated، والبروكسيات بأنواعها
-  اللي Kurigram بتدعمها، بما فيها FakeTLS.
-- اختبارات على vectors معروفة، مش على الإحساس.
+- AES-IGE وAES-CTR، وRSA بمفاتيح سيرفرات تيليجرام التسعة، وDiffie-Hellman
+  وتحليل PQ، وSHA1 وSHA256، واشتقاق مفاتيح MTProto وحزم الرسايل وفكها
+  بكل فحوصات الأمان اللي Kurigram بتعملها.
+- نقل TCP: abridged وintermediate وpadded وfull وobfuscated بنوعيه،
+  والبروكسيات SOCKS4 وSOCKS5 وHTTP وMTProxy بأسراره الثلاثة (عادي وdd وee
+  FakeTLS بتحية ClientHello وطبقة records). اللي لسه بره: WEB proxy carrier.
+- اختبارات على vectors معروفة: AES متعايرة مع OpenSSL، وRSA مع Python pow،
+  ونقل رايح جاي على سوكيت محلي. المجموع 1665 اختبار ناجح.
 
 ## المرحلة 3: الجلسة والمصادقة
 

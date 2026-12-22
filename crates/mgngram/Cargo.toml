@@ -8,6 +8,12 @@ description = "Kurigram, rewritten in Rust: a native Telegram MTProto client lib
 
 [dependencies]
 mgngram-tl = { path = "../mgngram-tl" }
+aes = "0.9"
+sha1 = "0.11"
+sha2 = "0.11"
+num-bigint = "0.5"
+getrandom = "0.4"
+tokio = { version = "1.55", features = ["net", "io-util", "time", "rt", "macros"] }
 
 [lints]
 workspace = true
