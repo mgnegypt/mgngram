@@ -133,6 +133,11 @@
   (مراجع القنوات والفائزين ids صريحة لحد حل العميل). اللي لسه بره
   ومعلن: Story لوحده في دفعة جاية، وWidget وFormattedText
   وMessageContent، وبند Message في PARITY لسه غير معلم.
+- دفعة Story: Story بحقول صريحة مربوطة في Message، والraw محفوظ
+  كامل، ومن غير قيم مخترعة (مراجع الـpeers ids صريحة، ومفيش fetch
+  للskipped أو min جوه الـparser). اللي لسه بره ومعلن: MediaArea
+  وStoryView وWidget وFormattedText وMessageContent، وبند Message
+  في PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي
