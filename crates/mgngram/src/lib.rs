@@ -9,6 +9,7 @@
 //! Nothing is claimed done there until its Rust equivalent is implemented
 //! and tested.
 
+pub mod client;
 pub mod connection;
 pub mod crypto;
 pub mod dispatcher;
