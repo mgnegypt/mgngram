@@ -400,6 +400,35 @@ pub struct ReconnectOutcome {
 struct Flags {
     phase: Phase,
     storage_open: bool,
+    /// Bumped by every connect/reconnect claim and by the session
+    /// stop API, so a completion that belongs to a stopped or
+    /// superseded operation can never install resources or commit
+    /// a connected phase.
+    generation: u64,
+    /// The client was initialized and its saver is running; a
+    /// successful reconnect restores `Initialized`, not `Connected`.
+    initialized: bool,
+}
+
+/// Clears the reconnect-loop ownership on drop, including when the
+/// reconnect future is cancelled, so one loop per client never
+/// wedges the client shut.
+struct ReconnectGuard<S: Storage> {
+    inner: Arc<Inner<S>>,
+    generation: u64,
+}
+
+impl<S: Storage> Drop for ReconnectGuard<S> {
+    fn drop(&mut self) {
+        let mut owner = self
+            .inner
+            .reconnect_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *owner == Some(self.generation) {
+            *owner = None;
+        }
+    }
 }
 
 struct Inner<S: Storage> {
@@ -413,6 +442,8 @@ struct Inner<S: Storage> {
     pump: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     ping: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     reconnect_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Generation of the one reconnect loop allowed per client.
+    reconnect_owner: std::sync::Mutex<Option<u64>>,
     /// Set by stop/disconnect so a backoff loop ends cleanly instead
     /// of attempting again; cleared on a fresh connect.
     stopping: Mutex<bool>,
@@ -475,6 +506,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 pump: std::sync::Mutex::new(None),
                 ping: std::sync::Mutex::new(None),
                 reconnect_task: std::sync::Mutex::new(None),
+                reconnect_owner: std::sync::Mutex::new(None),
                 stopping: Mutex::new(false),
                 stop_notify: Notify::new(),
                 difference_fetcher: Mutex::new(None),
@@ -547,8 +579,24 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// [`ClientError::ApiCredentialsRequired`] for a new session without
     /// API credentials, or the storage error.
     pub async fn load_session(&self) -> Result<SessionData, ClientError> {
+        self.load_session_owned(None).await
+    }
+
+    async fn load_session_owned(
+        &self,
+        generation: Option<u64>,
+    ) -> Result<SessionData, ClientError> {
         let mut storage = self.inner.storage.lock().await;
         let mut flags = self.inner.flags.lock().await;
+        if let Some(generation) = generation
+            && flags.generation != generation
+        {
+            // A stopped operation must not reopen storage the stop
+            // already saved and closed.
+            return Err(ClientError::ConnectionState(
+                "Client stopped during connect",
+            ));
+        }
         if !flags.storage_open {
             storage.open()?;
             flags.storage_open = true;
@@ -622,7 +670,7 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// [`ClientError::CorruptSession`] field, or the session/storage
     /// error. On failure the client stays disconnected.
     pub async fn connect(&self) -> Result<bool, ClientError> {
-        {
+        let generation = {
             let mut flags = self.inner.flags.lock().await;
             if flags.phase == Phase::ReauthRequired {
                 return Err(ClientError::ReauthRequired(
@@ -633,10 +681,19 @@ impl<S: Storage + Send + 'static> Client<S> {
                 return Err(ClientError::ConnectionState("Client is already connected"));
             }
             flags.phase = Phase::Connecting;
-        }
+            flags.generation += 1;
+            flags.generation
+        };
         *self.inner.stopping.lock().await = false;
-        let result = self.connect_inner().await;
+        let result = self.connect_inner(generation, true).await;
         let mut flags = self.inner.flags.lock().await;
+        if flags.generation != generation {
+            // A stop landed while connecting and already cleaned up;
+            // this completion must not resurrect the connection.
+            return Err(ClientError::ConnectionState(
+                "Client stopped during connect",
+            ));
+        }
         flags.phase = if result.is_ok() {
             Phase::Connected
         } else {
@@ -645,8 +702,12 @@ impl<S: Storage + Send + 'static> Client<S> {
         result
     }
 
-    async fn connect_inner(&self) -> Result<bool, ClientError> {
-        let data = self.load_session().await?;
+    async fn connect_inner(
+        &self,
+        generation: u64,
+        dispatch_connect: bool,
+    ) -> Result<bool, ClientError> {
+        let data = self.load_session_owned(Some(generation)).await?;
         let dc_id = data.dc_id.ok_or(ClientError::CorruptSession("dc_id"))?;
         let dc_id = i16::try_from(dc_id).map_err(|_| ClientError::CorruptSession("dc_id"))?;
         let address = data
@@ -674,6 +735,11 @@ impl<S: Storage + Send + 'static> Client<S> {
             let auth = create_auth_key((&address, port), dc_id, self.inner.config.proxy.as_ref())
                 .await
                 .map_err(SessionError::Io)?;
+            if self.inner.flags.lock().await.generation != generation {
+                return Err(ClientError::ConnectionState(
+                    "Client stopped during connect",
+                ));
+            }
             let mut stored = data.clone();
             stored.auth_key = Some(auth.key.to_vec());
             self.inner.storage.lock().await.set_session(&stored)?;
@@ -706,11 +772,46 @@ impl<S: Storage + Send + 'static> Client<S> {
             },
         };
         if let Err(error) = session.invoke(&init).await {
+            // End the receive task instead of leaking one transport
+            // per failed attempt.
+            session.stop().await;
             return Err(ClientError::Session(error));
         }
-        // The ping worker is owned by the client so the session stop
-        // API ends it cleanly instead of leaving it running.
-        {
+        self.install_session(generation, session, updates_rx)
+            .await?;
+        if dispatch_connect {
+            self.inner
+                .dispatcher
+                .lock()
+                .await
+                .dispatch_lifecycle(HandlerKind::Connect);
+        }
+        Ok(data.user_id.is_some())
+    }
+
+    /// Installs a connected session, its ping worker and the updates
+    /// pump, only while `generation` still owns the client.
+    async fn install_session(
+        &self,
+        generation: u64,
+        session: Session,
+        updates_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    ) -> Result<(), ClientError> {
+        // Install resources only while this operation still owns the
+        // client, holding the flags lock so a concurrent stop either
+        // lands first (and this completion is rejected) or after
+        // (and takes the installed resources down).
+        let old_session = {
+            let flags = self.inner.flags.lock().await;
+            if flags.generation != generation {
+                drop(flags);
+                session.stop().await;
+                return Err(ClientError::ConnectionState(
+                    "Client stopped during connect",
+                ));
+            }
+            // The ping worker is owned by the client so the session
+            // stop API ends it cleanly instead of leaving it running.
             let ping_session = session.clone();
             let ping = tokio::spawn(async move {
                 loop {
@@ -727,26 +828,24 @@ impl<S: Storage + Send + 'static> Client<S> {
             {
                 old.abort();
             }
-        }
-
-        *self.inner.session.lock().await = Some(session);
-        {
-            // The live difference fetcher, unless the caller installed
-            // their own seam before connecting.
-            let mut fetcher = self.inner.difference_fetcher.lock().await;
-            if fetcher.is_none() {
-                *fetcher = Some(Arc::new(LiveDifferenceFetcher {
-                    inner: Arc::downgrade(&self.inner),
-                }));
+            let old_session = self.inner.session.lock().await.replace(session);
+            {
+                // The live difference fetcher, unless the caller
+                // installed their own seam before connecting.
+                let mut fetcher = self.inner.difference_fetcher.lock().await;
+                if fetcher.is_none() {
+                    *fetcher = Some(Arc::new(LiveDifferenceFetcher {
+                        inner: Arc::downgrade(&self.inner),
+                    }));
+                }
             }
+            self.spawn_updates_pump(updates_rx);
+            old_session
+        };
+        if let Some(old) = old_session {
+            old.stop().await;
         }
-        self.spawn_updates_pump(updates_rx);
-        self.inner
-            .dispatcher
-            .lock()
-            .await
-            .dispatch_lifecycle(HandlerKind::Connect);
-        Ok(data.user_id.is_some())
+        Ok(())
     }
 
     /// Initializes a connected client, mirroring Kurigram's `initialize`:
@@ -773,7 +872,10 @@ impl<S: Storage + Send + 'static> Client<S> {
                         "Client is already initialized",
                     ));
                 }
-                Phase::Connected => flags.phase = Phase::Initialized,
+                Phase::Connected => {
+                    flags.phase = Phase::Initialized;
+                    flags.initialized = true;
+                }
             }
         }
         let client = self.clone();
@@ -786,11 +888,15 @@ impl<S: Storage + Send + 'static> Client<S> {
                 let _ = client.inner.storage.lock().await.save();
             }
         });
-        *self
+        if let Some(old) = self
             .inner
             .saver
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(saver);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(saver)
+        {
+            old.abort();
+        }
         Ok(())
     }
 
@@ -879,6 +985,14 @@ impl<S: Storage + Send + 'static> Client<S> {
             data.is_bot = Some(is_bot);
             storage.set_session(&data)?;
             storage.save()?;
+        }
+        {
+            // A successful explicit re-authorization is the exit
+            // from the terminal state.
+            let mut flags = self.inner.flags.lock().await;
+            if flags.phase == Phase::ReauthRequired {
+                flags.phase = Phase::Disconnected;
+            }
         }
         let mut dispatcher = self.inner.dispatcher.lock().await;
         dispatcher.context.me_id = Some(user_id);
@@ -1275,6 +1389,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 return Err(ClientError::ConnectionState("Client is already terminated"));
             }
             flags.phase = Phase::Connected;
+            flags.initialized = false;
         }
         if let Some(saver) = self
             .inner
@@ -1301,19 +1416,30 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// [`ConnectionState::ReauthRequired`] state is kept, since only
     /// explicit re-authorization clears it). Disconnect lifecycle
     /// handlers run when a live session was present. Storage is left
-    /// open; [`Client::disconnect`] saves and closes it.
+    /// open; [`Client::disconnect`] saves and closes it. The storage
+    /// saver ends here too, so it never outlives the session it
+    /// flushes for. Any connect or reconnect completion still in
+    /// flight is invalidated and cannot restore the connection.
     pub async fn stop_session(&self) {
+        {
+            let mut flags = self.inner.flags.lock().await;
+            flags.generation += 1;
+            flags.initialized = false;
+            if flags.phase != Phase::ReauthRequired {
+                flags.phase = Phase::Disconnected;
+            }
+        }
         *self.inner.stopping.lock().await = true;
         self.inner.stop_notify.notify_waiters();
-        if let Some(task) = self
+        // Detach, never abort, the reconnect task: the stopping flag
+        // ends its loop cleanly and its ownership guard clears, so a
+        // later reconnect is not wedged by an aborted future.
+        let _ = self
             .inner
             .reconnect_task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            task.abort();
-        }
+            .take();
         if let Some(pump) = self
             .inner
             .pump
@@ -1332,12 +1458,19 @@ impl<S: Storage + Send + 'static> Client<S> {
         {
             ping.abort();
         }
-        let had_session = self.inner.session.lock().await.take().is_some();
+        if let Some(saver) = self
+            .inner
+            .saver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
         {
-            let mut flags = self.inner.flags.lock().await;
-            if flags.phase != Phase::ReauthRequired {
-                flags.phase = Phase::Disconnected;
-            }
+            saver.abort();
+        }
+        let session = self.inner.session.lock().await.take();
+        let had_session = session.is_some();
+        if let Some(session) = session {
+            session.stop().await;
         }
         if had_session {
             self.inner
@@ -1348,64 +1481,91 @@ impl<S: Storage + Send + 'static> Client<S> {
         }
     }
 
-    /// Disconnects, mirroring Kurigram's `disconnect`: refuses while
-    /// initialized, ends the live session through the session stop
-    /// API, saves and closes the storage.
-    ///
-    /// # Errors
-    /// [`ClientError::ConnectionState`] when already disconnected or
-    /// still initialized, or the storage error.
-    pub async fn disconnect(&self) -> Result<(), ClientError> {
+    /// Saves and closes the storage and ends the saver, independent
+    /// of the transport phase, so shutdown stays possible after
+    /// reconnect exhaustion, a session stop, or a terminal auth
+    /// failure. Idempotent when the storage is already closed.
+    async fn shutdown_storage(&self) -> Result<(), ClientError> {
+        if let Some(saver) = self
+            .inner
+            .saver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            saver.abort();
+        }
         {
             let mut flags = self.inner.flags.lock().await;
+            if !flags.storage_open {
+                return Ok(());
+            }
+            flags.storage_open = false;
+        }
+        let mut storage = self.inner.storage.lock().await;
+        storage.save()?;
+        storage.close()?;
+        Ok(())
+    }
+
+    /// Disconnects, mirroring Kurigram's `disconnect`: refuses while
+    /// initialized, ends the live session through the session stop
+    /// API, saves and closes the storage. From a disconnected or
+    /// re-authorization-required state with the storage still open
+    /// (reconnect exhaustion, a session stop, terminal auth), it
+    /// still saves and closes the storage instead of refusing.
+    ///
+    /// # Errors
+    /// [`ClientError::ConnectionState`] when already disconnected
+    /// with the storage closed, or still initialized, or the
+    /// storage error.
+    pub async fn disconnect(&self) -> Result<(), ClientError> {
+        {
+            let flags = self.inner.flags.lock().await;
             match flags.phase {
                 Phase::Connecting => {
                     return Err(ClientError::ConnectionState("Client is connecting"));
-                }
-                Phase::Disconnected | Phase::ReauthRequired => {
-                    return Err(ClientError::ConnectionState(
-                        "Client is already disconnected",
-                    ));
                 }
                 Phase::Initialized => {
                     return Err(ClientError::ConnectionState(
                         "Can't disconnect an initialized client",
                     ));
                 }
-                Phase::Connected | Phase::Reconnecting => {}
+                Phase::Disconnected | Phase::ReauthRequired if !flags.storage_open => {
+                    return Err(ClientError::ConnectionState(
+                        "Client is already disconnected",
+                    ));
+                }
+                Phase::Connected
+                | Phase::Reconnecting
+                | Phase::Disconnected
+                | Phase::ReauthRequired => {}
             }
-            flags.storage_open = false;
         }
         self.stop_session().await;
-        {
-            let mut storage = self.inner.storage.lock().await;
-            storage.save()?;
-            storage.close()?;
-        }
-        Ok(())
+        self.inner.flags.lock().await.phase = Phase::Disconnected;
+        self.shutdown_storage().await
     }
 
-    /// Stops the client, mirroring Kurigram's `stop`: terminate, then
-    /// disconnect. A stop during reconnect backoff ends the loop
-    /// cleanly through the session stop API.
+    /// Stops the client, mirroring Kurigram's `stop`: terminate when
+    /// initialized, end the session, then save and close the
+    /// storage. Works from every phase, including reconnect
+    /// backoff, reconnect exhaustion, a prior session stop, and the
+    /// terminal re-authorization state.
     ///
     /// # Errors
-    /// The terminate/disconnect error.
+    /// The terminate or storage error; cleanup still runs.
     pub async fn stop(&self) -> Result<(), ClientError> {
-        if self.connection_state().await == ConnectionState::Reconnecting {
-            // Nothing to terminate; end the backoff loop and the
-            // session, then close storage like disconnect does.
-            self.stop_session().await;
-            let mut flags = self.inner.flags.lock().await;
-            flags.storage_open = false;
-            drop(flags);
-            let mut storage = self.inner.storage.lock().await;
-            storage.save()?;
-            storage.close()?;
-            return Ok(());
-        }
-        self.terminate().await?;
-        self.disconnect().await
+        let terminate_result = if self.connection_state().await == ConnectionState::Initialized {
+            self.terminate().await
+        } else {
+            Ok(())
+        };
+        self.stop_session().await;
+        self.inner.flags.lock().await.phase = Phase::Disconnected;
+        let shutdown_result = self.shutdown_storage().await;
+        terminate_result?;
+        shutdown_result
     }
 
     /// Reconnects with the declared backoff schedule and attempt
@@ -1429,12 +1589,10 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// [`ClientError::ReconnectStopped`], or the storage error from
     /// recovery after a successful connect.
     pub async fn reconnect(&self) -> Result<ReconnectOutcome, ClientError> {
-        {
+        let generation = {
             let mut flags = self.inner.flags.lock().await;
             match flags.phase {
-                Phase::Disconnected | Phase::Reconnecting => {
-                    flags.phase = Phase::Reconnecting;
-                }
+                Phase::Disconnected | Phase::Reconnecting => {}
                 Phase::ReauthRequired => {
                     return Err(ClientError::ReauthRequired(
                         "explicit re-authorization is required".to_owned(),
@@ -1444,7 +1602,30 @@ impl<S: Storage + Send + 'static> Client<S> {
                     return Err(ClientError::ConnectionState("Client is already connected"));
                 }
             }
-        }
+            // One reconnect loop per client: a second call is
+            // rejected instead of racing the running loop and
+            // replacing its success. The check and claim are atomic
+            // under the flags lock, and the guard clears ownership
+            // even if this future is cancelled.
+            let mut owner = self
+                .inner
+                .reconnect_owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if owner.is_some() {
+                return Err(ClientError::ConnectionState(
+                    "Reconnection already in progress",
+                ));
+            }
+            flags.phase = Phase::Reconnecting;
+            flags.generation += 1;
+            *owner = Some(flags.generation);
+            flags.generation
+        };
+        let _guard = ReconnectGuard {
+            inner: Arc::clone(&self.inner),
+            generation,
+        };
         *self.inner.stopping.lock().await = false;
         let client = self.clone();
         let attempts = run_reconnect_loop(
@@ -1453,26 +1634,37 @@ impl<S: Storage + Send + 'static> Client<S> {
             &self.inner.stop_notify,
             move || {
                 let client = client.clone();
-                async move { client.reconnect_attempt().await }
+                async move { client.reconnect_attempt(generation).await }
             },
         )
         .await;
+        let mut flags = self.inner.flags.lock().await;
+        if flags.generation != generation {
+            // A stop invalidated this loop; its completion, success
+            // or failure, commits nothing.
+            return Err(ClientError::ReconnectStopped);
+        }
         match attempts {
             Ok((attempts, recovered)) => {
-                let mut flags = self.inner.flags.lock().await;
-                flags.phase = Phase::Connected;
+                flags.phase = if flags.initialized {
+                    Phase::Initialized
+                } else {
+                    Phase::Connected
+                };
                 Ok(ReconnectOutcome {
                     attempts,
                     recovered,
                 })
             }
             Err(error) => {
-                let mut flags = self.inner.flags.lock().await;
                 flags.phase = if matches!(error, ClientError::ReauthRequired(_)) {
                     Phase::ReauthRequired
                 } else {
                     Phase::Disconnected
                 };
+                if flags.phase == Phase::ReauthRequired {
+                    flags.initialized = false;
+                }
                 Err(error)
             }
         }
@@ -1481,40 +1673,81 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// One reconnect attempt: connect, then recover missed updates
     /// from the persisted state while the updates gate holds newer
     /// live updates back.
-    async fn reconnect_attempt(&self) -> Result<UpdatesOutcome, ClientError> {
+    async fn reconnect_attempt(&self, generation: u64) -> Result<UpdatesOutcome, ClientError> {
         let _gate = self.inner.updates_gate.lock().await;
         let result = async {
-            self.connect_inner().await?;
+            // Connect lifecycle handlers run only after the whole
+            // attempt, recovery included, succeeds: a failed
+            // recovery emits no Connect for the next attempt to
+            // repeat.
+            self.connect_inner(generation, false).await?;
             if self.inner.config.skip_updates || self.inner.config.no_updates {
                 return Ok(UpdatesOutcome::default());
             }
             self.recover_gaps_locked(None).await
         }
         .await;
-        if result.is_err() {
-            // A failed attempt leaves no half-connected session, pump
-            // or ping worker behind for the next attempt.
-            if let Some(pump) = self
-                .inner
-                .pump
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                pump.abort();
+        let current = self.inner.flags.lock().await.generation == generation;
+        match result {
+            Ok(recovered) if current => {
+                self.inner
+                    .dispatcher
+                    .lock()
+                    .await
+                    .dispatch_lifecycle(HandlerKind::Connect);
+                Ok(recovered)
             }
-            if let Some(ping) = self
-                .inner
-                .ping
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                ping.abort();
+            Ok(_) => Err(ClientError::ReconnectStopped),
+            Err(error) => {
+                if current {
+                    // A failed attempt leaves no half-connected
+                    // session, pump or ping worker behind for the
+                    // next attempt. A stale attempt cleans nothing:
+                    // the stop already did, and newer resources are
+                    // not its to take.
+                    if let Some(pump) = self
+                        .inner
+                        .pump
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                    {
+                        pump.abort();
+                    }
+                    if let Some(ping) = self
+                        .inner
+                        .ping
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                    {
+                        ping.abort();
+                    }
+                    if let Some(session) = self.inner.session.lock().await.take() {
+                        session.stop().await;
+                    }
+                }
+                Err(error)
             }
-            *self.inner.session.lock().await = None;
         }
-        result
+    }
+
+    /// Resumes an unfinished recovery after an automatic reconnect,
+    /// in bounded extra passes, so missed updates are not left
+    /// undelivered until unrelated live traffic arrives. Whatever
+    /// is still unfinished at the bound stays reported in the
+    /// returned outcome.
+    async fn resume_incomplete_recovery(&self, mut outcome: UpdatesOutcome) -> UpdatesOutcome {
+        for _ in 0..MAX_DIFFERENCE_ROUNDS {
+            if outcome.incomplete_recovery.is_empty() || *self.inner.stopping.lock().await {
+                break;
+            }
+            match self.recover_gaps(None).await {
+                Ok(next) => outcome = next,
+                Err(_) => break,
+            }
+        }
+        outcome
     }
 
     fn spawn_updates_pump(&self, mut updates_rx: mpsc::UnboundedReceiver<Vec<u8>>) {
@@ -1548,7 +1781,9 @@ impl<S: Storage + Send + 'static> Client<S> {
             {
                 ping.abort();
             }
-            *client.inner.session.lock().await = None;
+            if let Some(session) = client.inner.session.lock().await.take() {
+                session.stop().await;
+            }
             client
                 .inner
                 .dispatcher
@@ -1557,7 +1792,14 @@ impl<S: Storage + Send + 'static> Client<S> {
                 .dispatch_lifecycle(HandlerKind::Disconnect);
             let reconnect_client = client.clone();
             let task = tokio::spawn(async move {
-                let _ = reconnect_client.reconnect().await;
+                if let Ok(outcome) = reconnect_client.reconnect().await {
+                    // Recovery that stopped at its round bound
+                    // resumes here, bounded, instead of waiting for
+                    // unrelated live traffic to notice the gap.
+                    reconnect_client
+                        .resume_incomplete_recovery(outcome.recovered)
+                        .await;
+                }
             });
             *client
                 .inner
@@ -2776,9 +3018,16 @@ mod tests {
                 linked_community_id: None,
             }),
         };
+        client.inner.flags.lock().await.phase = Phase::ReauthRequired;
         assert_eq!(
             client.record_authorization(&authorization).await.unwrap(),
             99
+        );
+        // A successful explicit re-authorization is the exit from the
+        // terminal state.
+        assert_eq!(
+            client.connection_state().await,
+            ConnectionState::Disconnected
         );
         let storage = client.inner.storage.lock().await;
         let data = storage.session().unwrap();
@@ -4195,5 +4444,188 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             ["before drop", "missed", "newer"]
         );
+    }
+
+    fn install_dummy_saver(client: &Client<MemoryStorage>) {
+        *client
+            .inner
+            .saver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }));
+    }
+
+    #[tokio::test]
+    async fn stop_after_reconnect_exhaustion_closes_storage_and_saver() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        install_dummy_saver(&client);
+        // Exhaustion leaves the client Disconnected with storage open
+        // and the saver still running.
+        client.inner.flags.lock().await.phase = Phase::Disconnected;
+        client.stop().await.unwrap();
+        assert!(!client.inner.flags.lock().await.storage_open);
+        assert!(
+            client
+                .inner
+                .saver
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_and_disconnect_close_storage_from_reauth_required() {
+        for use_stop in [true, false] {
+            let client = Client::new(config(), authorized_storage());
+            client.load_session().await.unwrap();
+            install_dummy_saver(&client);
+            client.inner.flags.lock().await.phase = Phase::ReauthRequired;
+            if use_stop {
+                client.stop().await.unwrap();
+            } else {
+                client.disconnect().await.unwrap();
+            }
+            assert!(!client.inner.flags.lock().await.storage_open);
+            assert!(
+                client
+                    .inner
+                    .saver
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_none()
+            );
+            assert_eq!(
+                client.connection_state().await,
+                ConnectionState::Disconnected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_session_then_stop_closes_storage() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        install_dummy_saver(&client);
+        client.inner.flags.lock().await.phase = Phase::Initialized;
+        client.stop_session().await;
+        client.stop().await.unwrap();
+        assert!(!client.inner.flags.lock().await.storage_open);
+        assert!(
+            client
+                .inner
+                .saver
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn second_reconnect_loop_is_rejected() {
+        let mut cfg = config();
+        cfg.reconnect = ReconnectPolicy {
+            max_attempts: 10,
+            initial_delay: std::time::Duration::from_secs(60),
+            max_delay: std::time::Duration::from_secs(60),
+        };
+        let client = Client::new(cfg, authorized_storage());
+        client.load_session().await.unwrap();
+        let first_client = client.clone();
+        let first = tokio::spawn(async move { first_client.reconnect().await });
+        // Wait until the first loop owns the Reconnecting phase.
+        for _ in 0..100 {
+            if client.connection_state().await == ConnectionState::Reconnecting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            client.connection_state().await,
+            ConnectionState::Reconnecting
+        );
+        let second = tokio::time::timeout(std::time::Duration::from_secs(2), client.reconnect())
+            .await
+            .expect("second reconnect must not start a second loop");
+        assert!(matches!(second, Err(ClientError::ConnectionState(_))));
+        client.stop_session().await;
+        let first_result = tokio::time::timeout(std::time::Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first_result, Err(ClientError::ReconnectStopped)));
+    }
+
+    #[tokio::test]
+    async fn stop_invalidates_a_pending_operation_generation() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let generation = {
+            let mut flags = client.inner.flags.lock().await;
+            flags.generation += 1;
+            flags.generation
+        };
+        client.stop_session().await;
+        // The pending completion's generation no longer owns the
+        // client, so its install and commit checks reject it.
+        assert_ne!(client.inner.flags.lock().await.generation, generation);
+    }
+
+    struct ContinueThenDeliverFetcher {
+        fetches: Arc<StdMutex<u32>>,
+    }
+
+    impl DifferenceFetcher for ContinueThenDeliverFetcher {
+        fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_> {
+            let mut fetches = self.fetches.lock().unwrap();
+            *fetches += 1;
+            let batches = if *fetches <= 6 {
+                vec![DifferenceBatch::Continue { request }]
+            } else {
+                vec![DifferenceBatch::Container(short_container(102, "missed"))]
+            };
+            Box::pin(async move { Ok(batches) })
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_incomplete_recovery_delivers_without_new_traffic() {
+        let mut cfg = config();
+        cfg.skip_updates = false;
+        let client = Client::new(cfg, authorized_storage());
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        client
+            .process_updates_body(&message_container(101, 1, "before drop"))
+            .await
+            .unwrap();
+        let fetches = Arc::new(StdMutex::new(0u32));
+        client
+            .set_difference_fetcher(Arc::new(ContinueThenDeliverFetcher {
+                fetches: Arc::clone(&fetches),
+            }))
+            .await;
+        // One recovery pass stops at its round bound, unfinished.
+        let outcome = client.recover_gaps(None).await.unwrap();
+        assert_eq!(outcome.incomplete_recovery.len(), 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["before drop"]);
+        // The pump's resume passes finish it with no live traffic.
+        let resumed = client.resume_incomplete_recovery(outcome).await;
+        assert_eq!(resumed.incomplete_recovery.len(), 0);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["before drop", "missed"]);
     }
 }

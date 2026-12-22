@@ -7,7 +7,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 
 use mgngram_tl::core::{Message, MsgContainer};
 use mgngram_tl::generated::functions::{GetFutureSalts, Ping, PingDelayDisconnect};
@@ -72,7 +72,10 @@ struct Inner {
     time_offset: Mutex<f64>,
     pending: Pending,
     pending_acks: Mutex<Vec<i64>>,
-    updates: mpsc::UnboundedSender<Vec<u8>>,
+    /// Set by [`Session::stop`]; the receive loop ends on it even
+    /// while the transport stays open.
+    stopped: std::sync::atomic::AtomicBool,
+    stop_notify: Notify,
 }
 
 /// A connected `MTProto` session.
@@ -137,12 +140,16 @@ impl Session {
             time_offset: Mutex::new(auth.time_offset),
             pending: Arc::new(Mutex::new(HashMap::new())),
             pending_acks: Mutex::new(Vec::new()),
-            updates: updates_tx,
+            stopped: std::sync::atomic::AtomicBool::new(false),
+            stop_notify: Notify::new(),
         });
         let session = Session { inner };
         let recv_session = session.clone();
+        // The updates sender lives only in the receive task: when
+        // the loop ends, the channel closes and the client's pump
+        // observes the drop, even while session clones stay alive.
         tokio::spawn(async move {
-            recv_session.recv_loop().await;
+            recv_session.recv_loop(updates_tx).await;
         });
         Ok((session, updates_rx))
     }
@@ -263,6 +270,27 @@ impl Session {
         }
     }
 
+    /// Stops the receive loop and fails every pending waiter, even
+    /// while the transport stays open. Idempotent; a stopped session
+    /// never restarts (a reconnect builds a fresh one).
+    pub async fn stop(&self) {
+        self.inner
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.inner.stop_notify.notify_waiters();
+        self.fail_pending().await;
+    }
+
+    async fn fail_pending(&self) {
+        let mut pending = self.inner.pending.lock().await;
+        for (_, sender) in pending.drain() {
+            let _ = sender.send(Err(SessionError::Io(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "session closed",
+            ))));
+        }
+    }
+
     /// Fetches future salts and adopts the currently valid one.
     ///
     /// # Errors
@@ -307,13 +335,25 @@ impl Session {
         });
     }
 
-    async fn recv_loop(&self) {
+    async fn recv_loop(&self, updates: mpsc::UnboundedSender<Vec<u8>>) {
         loop {
             let packet = {
+                // Register for the stop signal before checking the
+                // flag, so a stop landing between the check and the
+                // wait is not lost.
+                let notified = self.inner.stop_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let mut receiver = self.inner.receiver.lock().await;
-                match receiver.recv().await {
-                    Ok(Some(packet)) => packet,
-                    _ => break,
+                tokio::select! {
+                    packet = receiver.recv() => match packet {
+                        Ok(Some(packet)) => packet,
+                        _ => break,
+                    },
+                    () = &mut notified => break,
                 }
             };
             if packet.len() == 4 {
@@ -337,18 +377,13 @@ impl Session {
                 vec![message]
             };
             for msg in messages {
-                self.handle_message(msg).await;
+                self.handle_message(msg, &updates).await;
             }
             self.flush_acks().await;
         }
         // Fail every waiter so invokes do not hang on a dead session.
-        let mut pending = self.inner.pending.lock().await;
-        for (_, sender) in pending.drain() {
-            let _ = sender.send(Err(SessionError::Io(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "session closed",
-            ))));
-        }
+        // Dropping `updates` here closes the channel for the pump.
+        self.fail_pending().await;
     }
 
     async fn flush_acks(&self) {
@@ -363,7 +398,7 @@ impl Session {
         let _ = self.send_body(body, false, false).await;
     }
 
-    async fn handle_message(&self, msg: Message) {
+    async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
         if msg.seq_no % 2 != 0 {
             self.inner.pending_acks.lock().await.push(msg.msg_id);
         }
@@ -437,7 +472,7 @@ impl Session {
                 // new_session_created, msgs_ack, nested container: no waiter
             }
             _ => {
-                let _ = self.inner.updates.send(inflate_if_packed(body));
+                let _ = updates.send(inflate_if_packed(body));
             }
         }
     }
@@ -469,6 +504,70 @@ fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[tokio::test]
+    async fn transport_close_closes_the_updates_channel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            // Hold briefly, then close the transport under the session.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, mut updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        // The session clone stays alive, as the client's and ping
+        // worker's clones do; the channel must still close when the
+        // receive loop ends.
+        let closed = tokio::time::timeout(Duration::from_secs(2), updates_rx.recv())
+            .await
+            .expect("updates channel must close on transport close");
+        assert!(closed.is_none());
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_receive_task_while_transport_stays_open() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, mut updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        session.stop().await;
+        let closed = tokio::time::timeout(Duration::from_secs(2), updates_rx.recv())
+            .await
+            .expect("stop must end the receive task and close the channel");
+        assert!(closed.is_none());
+        server.abort();
+    }
 
     #[test]
     fn inflate_if_packed_roundtrip() {

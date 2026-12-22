@@ -45,12 +45,14 @@ impl ReconnectPolicy {
         if attempt == 0 || attempt > self.max_attempts {
             return None;
         }
-        let factor = 1u32.checked_shl(attempt - 1).unwrap_or(u32::MAX);
-        Some(
-            self.initial_delay
-                .saturating_mul(factor)
-                .min(self.max_delay),
-        )
+        // Double the duration itself, capped each step: a saturated
+        // multiplier would freeze the delay below the cap for
+        // attempts past 32 with a tiny initial delay.
+        let mut delay = self.initial_delay.min(self.max_delay);
+        for _ in 1..attempt {
+            delay = delay.saturating_mul(2).min(self.max_delay);
+        }
+        Some(delay)
     }
 }
 
@@ -93,6 +95,20 @@ mod tests {
         assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
         assert_eq!(policy.delay_for_attempt(0), None);
         assert_eq!(policy.delay_for_attempt(11), None);
+    }
+
+    #[test]
+    fn backoff_keeps_doubling_past_attempt_32_until_the_cap() {
+        let policy = ReconnectPolicy {
+            max_attempts: 37,
+            initial_delay: Duration::from_nanos(1),
+            max_delay: Duration::from_secs(60),
+        };
+        assert_eq!(
+            policy.delay_for_attempt(34),
+            Some(Duration::from_nanos(8_589_934_592))
+        );
+        assert_eq!(policy.delay_for_attempt(37), Some(Duration::from_secs(60)));
     }
 
     #[test]
