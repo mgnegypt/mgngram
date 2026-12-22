@@ -209,6 +209,13 @@ pub struct UpdatesOutcome {
     /// Handler callbacks that panicked; each was caught and routed to
     /// error handlers instead of killing the client.
     pub handler_panics: usize,
+    /// Peer-cache write failures from this container's `users`/`chats`,
+    /// by message. Caching peers never blocks delivery: a failed write
+    /// is reported here, delivery continues in order, and the missing
+    /// peers are compensated on the next container or catch-up that
+    /// carries them. Stream state still advances only for delivered
+    /// updates, never past undelivered ones because of this failure.
+    pub peer_cache_errors: Vec<String>,
 }
 
 /// Most difference rounds one container may trigger before its remaining
@@ -783,7 +790,10 @@ impl<S: Storage + Send + 'static> Client<S> {
     ///
     /// # Errors
     /// [`ClientError::MalformedUpdates`] when the body is not a valid
-    /// `Updates` container, or the storage/fetcher error. A failed state
+    /// `Updates` container, or the storage/fetcher error. A peer-cache
+    /// write failure is not an error here: it is reported in
+    /// [`UpdatesOutcome::peer_cache_errors`] and delivery continues. A
+    /// failed state
     /// write rolls the in-memory stream back and the update is not
     /// dispatched, so no half-updated state survives.
     pub async fn process_updates_body(&self, body: &[u8]) -> Result<UpdatesOutcome, ClientError> {
@@ -801,6 +811,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 total.handlers_ran += outcome.handlers_ran;
                 total.duplicates += outcome.duplicates;
                 total.handler_panics += outcome.handler_panics;
+                total.peer_cache_errors.extend(outcome.peer_cache_errors);
                 total.too_long |= outcome.too_long;
                 held.extend(item_held);
                 for request in item_requests {
@@ -875,8 +886,10 @@ impl<S: Storage + Send + 'static> Client<S> {
         let mut streams = self.inner.streams.lock().await;
         let mut storage = self.inner.storage.lock().await;
         let mut dispatcher = self.inner.dispatcher.lock().await;
-        // Kurigram caches container peers before dispatching.
-        cache_peers(&mut *storage, &mut dispatcher, &users, &chats)?;
+        // Kurigram caches container peers before dispatching. A cache
+        // write failure is reported in the outcome and delivery
+        // continues; it never holds the container.
+        cache_peers_reported(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
 
         // Container seq gates the batch; kept only when it applies
         // cleanly, so held updates are not dropped on redelivery.
@@ -960,7 +973,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 let mut streams = self.inner.streams.lock().await;
                 let mut storage = self.inner.storage.lock().await;
                 let mut dispatcher = self.inner.dispatcher.lock().await;
-                cache_peers(&mut *storage, &mut dispatcher, &users, &chats)?;
+                cache_peers_reported(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
                 let stream = load_stream(&mut streams, &*storage, state.id)?;
                 let before = stream.state;
                 let merged = UpdateState {
@@ -1043,6 +1056,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 total.handlers_ran += outcome.handlers_ran;
                 total.duplicates += outcome.duplicates;
                 total.handler_panics += outcome.handler_panics;
+                total.peer_cache_errors.extend(outcome.peer_cache_errors);
                 total.too_long |= outcome.too_long;
                 total.gaps.extend(outcome.gaps);
             }
@@ -1162,6 +1176,22 @@ fn difference_request(channel_id: i64, state: &UpdateState) -> DifferenceRequest
             channel_id,
             pts: state.pts.unwrap_or(0),
         }
+    }
+}
+
+/// Caches container peers, reporting a write failure in the outcome
+/// instead of failing the container: delivery continues in order and
+/// the missing peers are compensated on the next container or catch-up
+/// that carries them.
+fn cache_peers_reported<S: Storage>(
+    storage: &mut S,
+    dispatcher: &mut Dispatcher,
+    users: &[User],
+    chats: &[Chat],
+    outcome: &mut UpdatesOutcome,
+) {
+    if let Err(error) = cache_peers(storage, dispatcher, users, chats) {
+        outcome.peer_cache_errors.push(error.to_string());
     }
 }
 
@@ -1968,6 +1998,10 @@ mod tests {
     }
 
     fn message_container(pts: i32, seq: i32, text: &str) -> Vec<u8> {
+        message_container_with_users(pts, seq, text, vec![])
+    }
+
+    fn message_container_with_users(pts: i32, seq: i32, text: &str, users: Vec<User>) -> Vec<u8> {
         let container = Updates::Updates {
             updates: vec![Box::new(Update::UpdateNewMessage {
                 message: Box::new(TlMessage::Message {
@@ -2024,7 +2058,7 @@ mod tests {
                 pts,
                 pts_count: 1,
             })],
-            users: vec![],
+            users: users.into_iter().map(Box::new).collect(),
             chats: vec![],
             date: 1_700_000_000,
             seq,
@@ -2458,6 +2492,111 @@ mod tests {
             .unwrap();
         assert_eq!(log.lock().unwrap().as_slice(), ["state", "handler"]);
     }
+
+    /// Storage wrapper whose peer-cache writes always fail, to prove a
+    /// peer-cache failure is reported in the outcome while delivery
+    /// continues in order (phase 4 catch-up acceptance criteria).
+    struct PeerCacheFailingStorage {
+        inner: MemoryStorage,
+    }
+
+    impl Storage for PeerCacheFailingStorage {
+        fn open(&mut self) -> Result<(), StorageError> {
+            self.inner.open()
+        }
+        fn save(&mut self) -> Result<(), StorageError> {
+            self.inner.save()
+        }
+        fn close(&mut self) -> Result<(), StorageError> {
+            self.inner.close()
+        }
+        fn delete(&mut self) -> Result<(), StorageError> {
+            self.inner.delete()
+        }
+        fn session(&self) -> Result<SessionData, StorageError> {
+            self.inner.session()
+        }
+        fn set_session(&mut self, data: &SessionData) -> Result<(), StorageError> {
+            self.inner.set_session(data)
+        }
+        fn update_peers(
+            &mut self,
+            _peers: &[crate::storage::PeerRecord],
+        ) -> Result<(), StorageError> {
+            Err(StorageError::Engine("peer cache write failed".to_owned()))
+        }
+        fn get_peer_by_id(
+            &self,
+            peer_id: i64,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_id(peer_id)
+        }
+        fn get_peer_by_username(
+            &self,
+            username: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_username(username)
+        }
+        fn get_peer_by_phone_number(
+            &self,
+            phone_number: &str,
+        ) -> Result<Option<crate::storage::PeerRecord>, StorageError> {
+            self.inner.get_peer_by_phone_number(phone_number)
+        }
+        fn get_update_states(&self, ids: Option<&[i64]>) -> Result<Vec<UpdateState>, StorageError> {
+            self.inner.get_update_states(ids)
+        }
+        fn set_update_states(&mut self, states: &[UpdateState]) -> Result<(), StorageError> {
+            self.inner.set_update_states(states)
+        }
+        fn delete_update_states(&mut self, ids: &[i64]) -> Result<(), StorageError> {
+            self.inner.delete_update_states(ids)
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_cache_failure_is_reported_and_delivery_continues() {
+        let client = Client::new(
+            config(),
+            PeerCacheFailingStorage {
+                inner: authorized_storage(),
+            },
+        );
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        let body = message_container_with_users(
+            101,
+            1,
+            "hello",
+            vec![tl_user(7, false, false, Some("Alice"))],
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        assert_eq!(outcome.handlers_ran, 1);
+        assert_eq!(outcome.peer_cache_errors.len(), 1);
+        assert!(
+            outcome.peer_cache_errors[0].contains("peer cache write failed"),
+            "peer cache errors: {:?}",
+            outcome.peer_cache_errors
+        );
+        assert_eq!(seen.lock().unwrap().as_slice(), ["hello"]);
+        // Stream state advanced only for the delivered update.
+        let storage = client.inner.storage.lock().await;
+        let states = storage.get_update_states(Some(&[0])).unwrap();
+        assert_eq!(states[0].pts, Some(101));
+    }
+
     fn tl_user(id: i64, bot: bool, min: bool, username: Option<&str>) -> User {
         User::User {
             self_: false,
