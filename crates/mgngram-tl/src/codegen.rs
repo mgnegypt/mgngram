@@ -291,7 +291,10 @@ fn generate_function(out: &mut String, function: &Constructor, indent: &str) {
         "{indent}    fn deserialize(reader: &mut Reader<'_>) -> Result<Self, Error> {{"
     );
     let _ = writeln!(out, "{indent}        reader.enter()?;");
-    let _ = writeln!(out, "{indent}        let result = Self::deserialize_inner(reader);");
+    let _ = writeln!(
+        out,
+        "{indent}        let result = Self::deserialize_inner(reader);"
+    );
     let _ = writeln!(out, "{indent}        reader.leave();");
     let _ = writeln!(out, "{indent}        result");
     let _ = writeln!(out, "{indent}    }}");

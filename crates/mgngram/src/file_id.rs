@@ -869,7 +869,11 @@ pub fn rle_decode_bounded(data: &[u8], max_len: usize) -> Result<Vec<u8>, FileId
             continue;
         }
         let added = if zero { usize::from(byte) } else { 1 };
-        if result.len().checked_add(added).is_none_or(|len| len > max_len) {
+        if result
+            .len()
+            .checked_add(added)
+            .is_none_or(|len| len > max_len)
+        {
             return Err(FileIdError::DecodedTooLong);
         }
         if zero {
