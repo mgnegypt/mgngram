@@ -1536,7 +1536,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             &mut *storage,
             &outcome,
             saved_seq_date,
-            seq.is_some(),
+            seq.is_some() || date.is_some(),
             common_touched,
         )?;
         Ok((outcome, held, requests))
@@ -3567,6 +3567,14 @@ fn seq_gate<S: Storage>(
     outcome: &mut UpdatesOutcome,
 ) -> Result<Option<PendingOutcome>, ClientError> {
     let (Some(seq_start), Some(seq)) = (seq_start, seq) else {
+        // Short forms carry a date and no seq. The date is still the
+        // common stream's confirmed timestamp for getDifference;
+        // dropping it stored pts with date=None and the restart's
+        // recover_gaps sent date=0 (DATE_EMPTY live, 2026-12-22).
+        if let Some(date) = date {
+            let stream = load_stream(streams, storage, 0)?;
+            stream.state.date = Some(stream.state.date.map_or(date, |have| have.max(date)));
+        }
         return Ok(None);
     };
     let stream = load_stream(streams, storage, 0)?;
@@ -3592,7 +3600,7 @@ fn finalize_seq<S: Storage>(
     storage: &mut S,
     outcome: &UpdatesOutcome,
     saved_seq_date: (Option<i32>, Option<i32>),
-    had_seq: bool,
+    had_seq_or_date: bool,
     common_touched: bool,
 ) -> Result<(), ClientError> {
     if !outcome.gaps.is_empty()
@@ -3606,7 +3614,7 @@ fn finalize_seq<S: Storage>(
             let state = stream.state;
             storage.set_update_states(&[state])?;
         }
-    } else if had_seq && !common_touched {
+    } else if had_seq_or_date && !common_touched {
         // Seq/date advanced with no common update to carry them.
         let stream = load_stream(streams, &*storage, 0)?;
         let state = stream.state;
@@ -3736,6 +3744,64 @@ mod tests {
         let mut body = Vec::new();
         container.serialize(&mut body);
         body
+    }
+
+    #[tokio::test]
+    async fn container_date_persists_without_seq_for_recover_gaps() {
+        // Live failure 2026-12-22: a seq=0 container stored pts with no
+        // date, so the restart's getDifference sent date=0 and Telegram
+        // answered DATE_EMPTY. Kurigram stores updates.date for every
+        // container, seq or not.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .process_updates_body(&message_container(101, 0, "hello"))
+            .await
+            .unwrap();
+        let states = client
+            .inner
+            .storage
+            .lock()
+            .await
+            .get_update_states(Some(&[0]))
+            .unwrap();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].pts, Some(101));
+        assert_eq!(states[0].date, Some(1_700_000_000));
+
+        // Short messages carry a date and no seq at all; same rule.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let container = Updates::UpdateShortMessage {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            id: 55,
+            user_id: 7,
+            message: "short".to_owned(),
+            pts: 201,
+            pts_count: 1,
+            date: 1_700_000_500,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        client.process_updates_body(&body).await.unwrap();
+        let states = client
+            .inner
+            .storage
+            .lock()
+            .await
+            .get_update_states(Some(&[0]))
+            .unwrap();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].pts, Some(201));
+        assert_eq!(states[0].date, Some(1_700_000_500));
     }
 
     #[tokio::test]

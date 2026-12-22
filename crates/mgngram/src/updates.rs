@@ -529,6 +529,12 @@ impl StreamState {
     /// seq is stored after acceptance.
     pub fn apply_seq_range(&mut self, seq_start: i32, seq: i32, date: Option<i32>) -> GapCheck {
         if seq == 0 {
+            // No ordering, but the container date is still the common
+            // stream's confirmed timestamp: getDifference needs it, and
+            // Kurigram stores updates.date for every container.
+            if let Some(date) = date {
+                self.state.date = Some(self.state.date.map_or(date, |have| have.max(date)));
+            }
             return GapCheck::Applied;
         }
         match self.state.seq {
