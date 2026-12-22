@@ -65,17 +65,19 @@ impl ReconnectPolicy {
 pub fn is_terminal_auth_error(error: &SessionError) -> bool {
     match error {
         SessionError::Rpc { code, message } => {
-            *code == 401
+            (*code == 401
                 && matches!(
                     message.as_str(),
                     "AUTH_KEY_UNREGISTERED"
                         | "AUTH_KEY_INVALID"
-                        | "AUTH_KEY_DUPLICATED"
                         | "SESSION_REVOKED"
                         | "SESSION_EXPIRED"
                         | "USER_DEACTIVATED"
                         | "USER_DEACTIVATED_BAN"
-                )
+                ))
+                // Telegram reports a duplicated auth key under 406,
+                // and it invalidates the authorization the same way.
+                || (*code == 406 && message == "AUTH_KEY_DUPLICATED")
         }
         _ => false,
     }
@@ -124,6 +126,17 @@ mod tests {
                 message: message.to_owned(),
             }));
         }
+        // Telegram reports a duplicated auth key as 406, and it
+        // invalidates the authorization like the 401 cases.
+        assert!(is_terminal_auth_error(&SessionError::Rpc {
+            code: 406,
+            message: "AUTH_KEY_DUPLICATED".to_owned(),
+        }));
+        // An unrelated 406 is not a final auth failure.
+        assert!(!is_terminal_auth_error(&SessionError::Rpc {
+            code: 406,
+            message: "SOMETHING_ELSE".to_owned(),
+        }));
         // A flood wait or a network failure retries with backoff.
         assert!(!is_terminal_auth_error(&SessionError::Rpc {
             code: 420,

@@ -395,7 +395,21 @@ impl Session {
             std::mem::take(&mut *pending)
         };
         let body = MsgsAck::MsgsAck { msg_ids: acks }.to_bytes();
-        let _ = self.send_body(body, false, false).await;
+        // Stop cancellation covers the ACK send wait too, not only
+        // the receive wait: a writer blocked on the sender mutex or
+        // a stuck TCP write must not keep the receive loop (and its
+        // updates sender) alive past `Session::stop`.
+        // Register-then-check, the same order as the receive wait.
+        let notified = self.inner.stop_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::select! {
+            _ = self.send_body(body, false, false) => {}
+            () = &mut notified => {}
+        }
     }
 
     async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
@@ -566,6 +580,51 @@ mod tests {
             .await
             .expect("stop must end the receive task and close the channel");
         assert!(closed.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_blocked_ack_flush() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, _updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        // Another writer holds the sender, so the ACK flush waits on
+        // it exactly like a blocked TCP write would make it wait.
+        let (release, released) = oneshot::channel::<()>();
+        let blocker_session = session.clone();
+        let blocker = tokio::spawn(async move {
+            let _sender = blocker_session.inner.sender.lock().await;
+            let _ = released.await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        *session.inner.pending_acks.lock().await = (1..=10).collect();
+        let flush_session = session.clone();
+        let flush = tokio::spawn(async move { flush_session.flush_acks().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        session.stop().await;
+        tokio::time::timeout(Duration::from_secs(2), flush)
+            .await
+            .expect("stop must cancel the blocked ACK flush")
+            .unwrap();
+        let _ = release.send(());
+        blocker.await.unwrap();
         server.abort();
     }
 
