@@ -108,6 +108,18 @@
   ephemeral_message_id والمستقبل وEphemeralMessageParameters).
   اللي لسه بره ومعلن: service actions وباقي ميديا Message
   الإضافية، وبند Message في PARITY لسه غير معلم.
+- دفعة service actions: تصنيف كل MessageAction لـ
+  MessageServiceType بفروع Kurigram المعتمدة على السياق
+  (supergroup/channel، وdirect price، وtopic hidden/closed،
+  وgroup/phone call started/ended، وbot allowed domain،
+  وsuggested post approval)، مع الحقول الأساسية الصريحة
+  (أعضاء جدد وjoin type، وleft member، وعنوان وصورة الشات،
+  وcreated flags، وmigrate ids، وchat boost، وconnected
+  website، وauto-delete time، وcustom text) والraw محفوظ كامل
+  للأنواع المتداخلة (gift وpayment وsuggested post وchecklist
+  وcommunity وغيرها) لدفعات جاية. اللي لسه بره ومعلن: باقي
+  ميديا Message الإضافية في دفعة لوحدها، وبند Message في
+  PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي
