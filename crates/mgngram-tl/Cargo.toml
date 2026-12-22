@@ -1,0 +1,10 @@
+[package]
+name = "mgngram-tl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "TL schema parser and code generation foundation for MGNGRAM"
+
+[lints]
+workspace = true

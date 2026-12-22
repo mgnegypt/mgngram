@@ -1,0 +1,69 @@
+# خطة إعادة كتابة Kurigram بلغة Rust
+
+المرجع هو Kurigram upstream HEAD، وكل مرحلة بتتقاس على الكود الأصلي نفسه،
+مش على الذاكرة. قائمة البنود الكاملة في [PARITY.md](PARITY.md)، والبند ما
+بيتعلمش عليه غير لما يتنفذ ويتختبر.
+
+## المرحلة 0: البداية على نضافة — خلصت
+
+- مسح محتوى الريبو القديم من الشجرة، مع بقاء تاريخ Git والتاجات زي ما هي.
+- حصر Kurigram بالأرقام وتوليد قائمة parity كاملة: 494 method، و535 type،
+  و33 handler، و77 filter، و46 enum.
+- Rust workspace من كريتين: `mgngram` و`mgngram-tl`.
+- محرك قراءة TL schema شغال: بيقرأ الـ 2700 constructor والـ function
+  بتوع layer 237 وبيفصل الـ flag-gated params، مع اختبارات.
+- CI على أحدث Ubuntu وأحدث Actions: fmt وclippy وtest.
+
+## المرحلة 1: توليد كود TL
+
+- مولد كود من الـ schema يطلع Rust types وfunctions لكل constructor وfunction.
+- serialization وdeserialization ثنائية لكل نوع، مع roundtrip tests على الكل.
+- الأنواع الخاصة اللي Kurigram بتعالجها يدويًا: Bool وVector وbytes وstring.
+
+## المرحلة 2: التشفير والنقل
+
+- AES-IGE وAES-CTR، وRSA، وDiffie-Hellman، وSHA1 وSHA256، واشتقاق مفاتيح MTProto.
+- نقل TCP: abridged وintermediate وpadded وobfuscated، والبروكسيات بأنواعها
+  اللي Kurigram بتدعمها، بما فيها FakeTLS.
+- اختبارات على vectors معروفة، مش على الإحساس.
+
+## المرحلة 3: الجلسة والمصادقة
+
+- إنشاء auth key، والرسائل المشفرة، وmsg_id والـ seq والـ acks والـ containers.
+- invoke للـ raw functions، والتعامل مع FloodWait والـ DC migration والـ ping.
+- تسجيل دخول bot وuser، وQR login، وكلمة سر التحقق بخطوتين (SRP).
+- إثبات حي: get_me وبعت رسالة من حساب حقيقي.
+
+## المرحلة 4: التخزين والتحديثات
+
+- session storage: ذاكرة وSQLite، وكاش الـ peers.
+- استقبال الـ updates ومعالجة الفجوات، والـ dispatcher بمجموعات handlers.
+- الـ 33 handler والـ 77 filter كلهم.
+
+## المرحلة 5: الـ types والـ parser
+
+- الـ 535 type class كلهم، بتحويلهم من raw TL وردهم ليه.
+- parser الـ HTML والـ Markdown، والـ entities.
+- file_id فك وتركيب، والـ enums الـ 46، وأخطاء RPC.
+
+## المرحلة 6: الـ methods على دفعات
+
+بالترتيب حسب الحجم والأهمية، وكل دفعة باختباراتها قبل اللي بعدها:
+
+1. messages (115) وusers (23) وauth (19)
+2. chats (96) وinvite_links (17) وcontacts (10)
+3. bots (48) وstickers (28) وstories (23)
+4. payments (45) وwallet (9) وpremium (3)
+5. account (11) وnewsfeed (11) وbusiness (5) وfolders وphone وpassword
+6. utilities (17) وadvanced (9)
+
+## المرحلة 7: الميديا والملفات
+
+- رفع وتنزيل الملفات على أجزاء، مع progress، وDC migration، وCDN.
+- إرسال كل أنواع الميديا، والألبومات، والـ thumbnails.
+
+## المرحلة 8: الإغلاق
+
+- قائمة parity كلها متعلم عليها، من غير استثناءات صامتة.
+- أمثلة شغالة، وتوثيق، وقياس أداء قدام Kurigram بالأرقام.
+- إصدار رسمي على GitHub.

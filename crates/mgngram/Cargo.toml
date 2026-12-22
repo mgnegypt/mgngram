@@ -1,0 +1,13 @@
+[package]
+name = "mgngram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kurigram, rewritten in Rust: a native Telegram MTProto client library"
+
+[dependencies]
+mgngram-tl = { path = "../mgngram-tl" }
+
+[lints]
+workspace = true
