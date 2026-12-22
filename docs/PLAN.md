@@ -92,6 +92,14 @@
   الإصدارات، وfile_unique_id. مسارين encode عند Kurigram ما بيرجعوش
   roundtrip (web location وweb unique) اتصلحوا من الجذر على التخطيط
   اللي decoder Kurigram نفسه بيقراه، وموثقين في الكود.
+- دفعة types الأولى: أنواع المستخدم والشات الأساسية.
+- دفعة الرسائل والميديا الأساسية: Photo وDocument وAnimation وAudio
+  وVoice وVideo وVideoNote وSticker وThumbnail وStrippedThumbnail
+  وMaskPosition وFile، مع Message الأساسي بـsender_chat
+  وauthor_signature صريحين وتصنيف ميديا مطابق لـKurigram والـraw
+  محفوظ كامل. باقي سطح Message (service actions وreactions وforward
+  origin وreply markup) في دفعات جاية، وبند Message في PARITY لسه
+  غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي
