@@ -4344,6 +4344,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_after_seeding_uses_stored_qts_not_get_state() {
+        // Combined regression: seeding with a newer getState answer
+        // must not move the recovery request past undelivered
+        // updates; the stored qts/pts/date travel, not getState's.
+        let complete = UpdateState {
+            id: 0,
+            pts: Some(100),
+            qts: Some(5),
+            date: Some(100),
+            seq: Some(2),
+        };
+        let client = Client::new(config(), seeded_storage(complete));
+        client.load_session().await.unwrap();
+        {
+            let mut streams = client.inner.streams.lock().await;
+            let mut storage = client.inner.storage.lock().await;
+            seed_common_cursor(&mut *storage, &mut streams, 130, 9, 200, 4).unwrap();
+        }
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        client.recover_gaps(None).await.unwrap();
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 100,
+                qts: 5,
+                date: 100,
+            }]
+        );
+    }
+
+    #[tokio::test]
     async fn fresh_session_requires_api_credentials() {
         let client = Client::new(ClientConfig::new("test"), MemoryStorage::new());
         assert!(matches!(
