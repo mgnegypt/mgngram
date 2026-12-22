@@ -1483,7 +1483,12 @@ impl<S: Storage + Send + 'static> Client<S> {
         )? {
             // Duplicate or seq-gapped: seq/pts stay unmoved, but the
             // container date still lands for restart recovery.
-            persist_staged_date(&mut streams, &mut *storage, saved_seq_date.1, staged_date)?;
+            persist_staged_date(
+                &mut streams,
+                &mut *storage,
+                saved_seq_date.1,
+                saved_seq_date.1.or(staged_date),
+            )?;
             return Ok(early);
         }
         // Undo seq_gate's staged date; finalization persists it.
@@ -3640,10 +3645,10 @@ fn seq_gate<S: Storage>(
 /// landed while start awaited getState) must not suppress seeding:
 /// without pts, recovery skips the common stream entirely. A legacy
 /// row with pts but no date gets the date filled, so recovery never
-/// sends date=0. Stored pts is never overwritten and qts/date/seq
-/// only move forwards, so a container that landed after getState
-/// keeps its newer position. The in-memory stream merges the same
-/// way, or the pump would keep tracking from the unseeded state.
+/// sends date=0. A confirmed cursor is otherwise preserved exactly:
+/// advancing qts/seq to the newer getState answer would make
+/// recovery skip undelivered updates. The in-memory stream merges
+/// the same way, or the pump would keep tracking unseeded.
 fn seed_common_cursor<S: Storage>(
     storage: &mut S,
     streams: &mut HashMap<i64, StreamState>,
@@ -3660,30 +3665,34 @@ fn seed_common_cursor<S: Storage>(
             id: 0,
             ..UpdateState::default()
         });
-    let merged = UpdateState {
-        id: 0,
-        pts: existing.pts.or(Some(pts)),
-        qts: Some(existing.qts.map_or(qts, |have| have.max(qts))),
-        date: Some(existing.date.map_or(date, |have| have.max(date))),
-        seq: Some(existing.seq.map_or(seq, |have| have.max(seq))),
+    // Only a cursor without pts is seeded whole from getState. With
+    // pts confirmed, qts/seq are never advanced to the newer getState
+    // answer (recovery would skip undelivered updates) and missing
+    // qts/seq stay missing; only a missing date is filled, so
+    // recovery never sends date=0.
+    let merged = if existing.pts.is_none() {
+        UpdateState {
+            id: 0,
+            pts: Some(pts),
+            qts: existing.qts.or(Some(qts)),
+            date: Some(existing.date.map_or(date, |have| have.max(date))),
+            seq: existing.seq.or(Some(seq)),
+        }
+    } else {
+        UpdateState {
+            date: existing.date.or(Some(date)),
+            ..existing
+        }
     };
     if merged != existing {
         storage.set_update_states(&[merged])?;
     }
     if let Some(stream) = streams.get_mut(&0) {
-        stream.state.pts = stream.state.pts.or(merged.pts);
-        stream.state.qts = match (stream.state.qts, merged.qts) {
-            (Some(have), Some(qts)) => Some(have.max(qts)),
-            (have, qts) => qts.or(have),
-        };
-        stream.state.date = match (stream.state.date, merged.date) {
-            (Some(have), Some(date)) => Some(have.max(date)),
-            (have, date) => date.or(have),
-        };
-        stream.state.seq = match (stream.state.seq, merged.seq) {
-            (Some(have), Some(seq)) => Some(have.max(seq)),
-            (have, seq) => seq.or(have),
-        };
+        if stream.state.pts.is_none() {
+            stream.state = merged;
+        } else {
+            stream.state.date = stream.state.date.or(merged.date);
+        }
     }
     Ok(())
 }
@@ -3726,6 +3735,11 @@ fn finalize_seq<S: Storage>(
     common_touched: bool,
 ) -> Result<(), ClientError> {
     if !outcome.gaps.is_empty() {
+        // Across a gap the confirmed date is retained (acceptance:
+        // requests never start from unconfirmed state, retries
+        // included); the container date only fills a missing one, so
+        // restart recovery still never sends date=0.
+        let staged_date = saved_seq_date.1.or(staged_date);
         if let Some(stream) = streams.get_mut(&0) {
             stream.state.seq = saved_seq_date.0;
         }
@@ -3982,7 +3996,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gap_request_uses_confirmed_date_and_gap_persists_container_date() {
+    async fn gap_request_uses_confirmed_date_across_retries() {
         // Stored cursor pts=100/date=100; a short message at pts=103
         // dated 200 gaps. The difference request must carry the
         // confirmed date 100, while the container date 200 is persisted
@@ -4007,25 +4021,26 @@ mod tests {
             }))
             .await;
         // The empty fetch leaves the gap open across bounded rounds;
-        // every round's request must carry the confirmed date until
-        // the container date is persisted beside the unmoved pts.
+        // every round's request must carry the confirmed date, and
+        // the confirmed date is retained in storage across the gap.
         let outcome = client
             .process_updates_body(&short_message(103, 200))
             .await
             .unwrap();
         assert_eq!(outcome.gaps, vec![(0, 100, 103)]);
-        assert_eq!(
-            requests.lock().unwrap().first(),
-            Some(&DifferenceRequest::Common {
-                pts: 100,
-                qts: 0,
-                date: 100,
-            })
+        assert!(
+            requests.lock().unwrap().iter().all(|request| *request
+                == DifferenceRequest::Common {
+                    pts: 100,
+                    qts: 0,
+                    date: 100,
+                }),
+            "requests: {:?}",
+            requests.lock().unwrap()
         );
-        requests.lock().unwrap().clear();
         let stored = stored_common(&client).await;
         assert_eq!(stored.pts, Some(100));
-        assert_eq!(stored.date, Some(200));
+        assert_eq!(stored.date, Some(100));
     }
 
     #[tokio::test]
@@ -4305,6 +4320,27 @@ mod tests {
         let stored = storage.get_update_states(Some(&[0])).unwrap()[0];
         assert_eq!(stored.pts, Some(120));
         assert_eq!(stored.date, Some(150));
+        // Missing qts/seq are not filled from a newer getState: that
+        // would skip undelivered updates during recovery.
+        assert_eq!(stored.qts, None);
+        assert_eq!(stored.seq, None);
+
+        // A complete cursor is preserved exactly: seeding must not
+        // advance qts/seq/date to the newer getState answer, or
+        // recovery would skip undelivered updates.
+        let complete = UpdateState {
+            id: 0,
+            pts: Some(100),
+            qts: Some(5),
+            date: Some(100),
+            seq: Some(2),
+        };
+        let mut storage = seeded_storage(complete);
+        let mut streams: HashMap<i64, StreamState> = HashMap::new();
+        streams.insert(0, StreamState::new(complete));
+        seed_common_cursor(&mut storage, &mut streams, 130, 9, 200, 4).unwrap();
+        assert_eq!(storage.get_update_states(Some(&[0])).unwrap()[0], complete);
+        assert_eq!(streams[&0].state, complete);
     }
 
     #[tokio::test]
