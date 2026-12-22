@@ -16,7 +16,9 @@ use mgngram_tl::{RawObject, TlDeserialize, TlFunction, TlSerialize};
 
 use super::auth::{AuthKey, create_auth_key};
 use crate::connection::proxy::Proxy;
-use crate::connection::transport::{TcpTransport, TransportKind};
+use crate::connection::transport::{
+    TcpTransport, TcpTransportReceiver, TcpTransportSender, TransportKind,
+};
 use crate::crypto::mtproto;
 
 /// What can go wrong invoking a query on a session.
@@ -59,7 +61,8 @@ impl From<io::Error> for SessionError {
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Vec<u8>, SessionError>>>>>;
 
 struct Inner {
-    transport: Mutex<TcpTransport>,
+    sender: Mutex<TcpTransportSender>,
+    receiver: Mutex<TcpTransportReceiver>,
     auth_key: [u8; 256],
     auth_key_id: [u8; 8],
     session_id: [u8; 8],
@@ -118,11 +121,13 @@ impl Session {
     ) -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), SessionError> {
         let transport =
             TcpTransport::connect(address, TransportKind::Abridged, proxy, dc_id).await?;
+        let (sender, receiver) = transport.split();
         let (updates_tx, updates_rx) = mpsc::unbounded_channel();
         let mut session_id = [0u8; 8];
         getrandom::fill(&mut session_id).expect("OS random source");
         let inner = Arc::new(Inner {
-            transport: Mutex::new(transport),
+            sender: Mutex::new(sender),
+            receiver: Mutex::new(receiver),
             auth_key_id: mtproto::auth_key_id(&auth.key),
             auth_key: auth.key,
             session_id,
@@ -191,7 +196,7 @@ impl Session {
             &self.inner.auth_key,
             &self.inner.auth_key_id,
         );
-        let result = self.inner.transport.lock().await.send(&packet).await;
+        let result = self.inner.sender.lock().await.send(&packet).await;
         if let Err(error) = result {
             self.inner.pending.lock().await.remove(&msg_id);
             return Err(SessionError::Io(error));
@@ -305,8 +310,8 @@ impl Session {
     async fn recv_loop(&self) {
         loop {
             let packet = {
-                let mut transport = self.inner.transport.lock().await;
-                match transport.recv().await {
+                let mut receiver = self.inner.receiver.lock().await;
+                match receiver.recv().await {
                     Ok(Some(packet)) => packet,
                     _ => break,
                 }
