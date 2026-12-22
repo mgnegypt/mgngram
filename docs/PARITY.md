@@ -25,14 +25,14 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `session.session`
 - [ ] `session.internals`
 - [x] `storage`
-- [ ] `parser.html`
-- [ ] `parser.markdown`
-- [ ] `parser.parser`
+- [x] `parser.html`
+- [x] `parser.markdown`
+- [x] `parser.parser`
 - [ ] `file_id`
 - [ ] `qrlogin`
 - [ ] `sync`
 - [ ] `utils`
-- [ ] `errors.rpc_error`
+- [x] `errors.rpc_error`
 
 ## Methods
 
@@ -1256,49 +1256,49 @@ test yet, so no filter item is checked until it does.
 
 ## Enums (46)
 
-- [ ] `AutoName`
-- [ ] `BlockList`
-- [ ] `BusinessSchedule`
-- [ ] `ButtonStyle`
-- [ ] `ChatAction`
-- [ ] `ChatEventActionType`
-- [ ] `ChatJoinRequestQueryResult`
-- [ ] `ChatJoinType`
-- [ ] `ChatMemberStatus`
-- [ ] `ChatMembersFilter`
-- [ ] `ChatPhotoStickerType`
-- [ ] `ChatType`
-- [ ] `ClientPlatform`
-- [ ] `FolderColor`
-- [ ] `GiftAttributeType`
-- [ ] `GiftForResaleOrder`
-- [ ] `GiftPurchaseOfferState`
-- [ ] `GiftType`
-- [ ] `MaskPointType`
-- [ ] `MediaAreaType`
-- [ ] `MessageEntityType`
-- [ ] `MessageMediaType`
-- [ ] `MessageOriginType`
-- [ ] `MessageServiceType`
-- [ ] `MessagesFilter`
-- [ ] `NextCodeType`
-- [ ] `PaidReactionPrivacy`
-- [ ] `ParseMode`
-- [ ] `PaymentFormType`
-- [ ] `PhoneCallDiscardReason`
-- [ ] `PhoneNumberCodeType`
-- [ ] `PollType`
-- [ ] `PrivacyKey`
-- [ ] `PrivacyRuleType`
-- [ ] `ProfileTab`
-- [ ] `ProxyScheme`
-- [ ] `SentCodeType`
-- [ ] `SponsoredMessageReportStatus`
-- [ ] `StickerFormat`
-- [ ] `StickerType`
-- [ ] `StoriesPrivacyRules`
-- [ ] `SuggestedPostRefundReason`
-- [ ] `SuggestedPostState`
-- [ ] `TopChatCategory`
-- [ ] `UpgradedGiftOrigin`
-- [ ] `UserStatus`
+- [x] `AutoName`
+- [x] `BlockList`
+- [x] `BusinessSchedule`
+- [x] `ButtonStyle`
+- [x] `ChatAction`
+- [x] `ChatEventActionType`
+- [x] `ChatJoinRequestQueryResult`
+- [x] `ChatJoinType`
+- [x] `ChatMemberStatus`
+- [x] `ChatMembersFilter`
+- [x] `ChatPhotoStickerType`
+- [x] `ChatType`
+- [x] `ClientPlatform`
+- [x] `FolderColor`
+- [x] `GiftAttributeType`
+- [x] `GiftForResaleOrder`
+- [x] `GiftPurchaseOfferState`
+- [x] `GiftType`
+- [x] `MaskPointType`
+- [x] `MediaAreaType`
+- [x] `MessageEntityType`
+- [x] `MessageMediaType`
+- [x] `MessageOriginType`
+- [x] `MessageServiceType`
+- [x] `MessagesFilter`
+- [x] `NextCodeType`
+- [x] `PaidReactionPrivacy`
+- [x] `ParseMode`
+- [x] `PaymentFormType`
+- [x] `PhoneCallDiscardReason`
+- [x] `PhoneNumberCodeType`
+- [x] `PollType`
+- [x] `PrivacyKey`
+- [x] `PrivacyRuleType`
+- [x] `ProfileTab`
+- [x] `ProxyScheme`
+- [x] `SentCodeType`
+- [x] `SponsoredMessageReportStatus`
+- [x] `StickerFormat`
+- [x] `StickerType`
+- [x] `StoriesPrivacyRules`
+- [x] `SuggestedPostRefundReason`
+- [x] `SuggestedPostState`
+- [x] `TopChatCategory`
+- [x] `UpgradedGiftOrigin`
+- [x] `UserStatus`

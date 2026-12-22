@@ -82,11 +82,15 @@
   إبطال كاش الرتب على أحداث chat member وتعويضه عند الاستدراك.
 - الإثبات الحي لسه متوقف على سماح other_tcp وبعده بيانات حساب.
 
-## المرحلة 5: الـ types والـ parser
+## المرحلة 5: الـ types والـ parser — شغالة على فرع phase5-types-parser
 
-- الـ 535 type class كلهم، بتحويلهم من raw TL وردهم ليه.
-- parser الـ HTML والـ Markdown، والـ entities.
-- file_id فك وتركيب، والـ enums الـ 46، وأخطاء RPC.
+- أول شريحة: الـ enums الـ 46 كلهم، وأخطاء RPC بجدول Kurigram الكامل
+  (945 خطأ معروف)، وparser الـ HTML والـ Markdown رايح جاي مع entities
+  بأوفست UTF-16، ونوع MessageEntity بتحويل raw TL رايح جاي من غير فقد.
+- اللي لسه بره الشريحة دي ومعلن: باقي الـ 535 type class، وfile_id فك
+  وتركيب. مفيش methods أو calls قبل ثبات types/parser.
+- بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي
+  للرسائل.
 
 ## المرحلة 6: الـ methods على دفعات
 
