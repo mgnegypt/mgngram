@@ -270,6 +270,12 @@ mod tests {
     }
 
     #[test]
+    fn flag_bit_must_fit_in_flag_word() {
+        assert!(Schema::parse("user#12345678 flags:# x:flags.31?long = User;").is_ok());
+        assert!(Schema::parse("user#12345678 flags:# x:flags.32?long = User;").is_err());
+    }
+
+    #[test]
     fn malformed_lines_are_rejected() {
         assert!(Schema::parse("user = User;").is_err());
         assert!(Schema::parse("user#zzzz = User;").is_err());

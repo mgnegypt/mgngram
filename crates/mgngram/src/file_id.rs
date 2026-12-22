@@ -1258,6 +1258,38 @@ mod tests {
     }
 
     #[test]
+    fn negative_version_is_rejected_on_encode() {
+        let mut id = document(FileType::Document);
+        id.major = -1;
+        assert!(id.encode().is_err());
+        let mut id = document(FileType::Document);
+        id.minor = -1;
+        assert!(id.encode().is_err());
+    }
+
+    #[test]
+    fn rle_bomb_is_rejected_on_decode() {
+        let bomb = b64_encode(&[0u8, 255].repeat(1000));
+        assert!(FileId::decode(&bomb).is_err());
+        assert!(FileUniqueId::decode(&bomb).is_err());
+    }
+
+    #[test]
+    fn tl_bytes_255_marker_is_rejected_on_decode() {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(&(WEB_LOCATION_FLAG | 5).to_le_bytes());
+        buffer.extend_from_slice(&4i32.to_le_bytes());
+        buffer.push(255);
+        buffer.extend_from_slice(&[3, 0, 0]);
+        buffer.extend_from_slice(b"abc");
+        buffer.push(0);
+        buffer.extend_from_slice(&777i64.to_le_bytes());
+        buffer.extend_from_slice(&[30, 4]);
+        let encoded = b64_encode(&rle_encode(&buffer));
+        assert!(FileId::decode(&encoded).is_err());
+    }
+
+    #[test]
     fn long_file_reference_uses_long_tl_bytes() {
         let mut id = document(FileType::Document);
         id.file_reference = vec![9u8; 300];

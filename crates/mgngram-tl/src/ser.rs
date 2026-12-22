@@ -376,6 +376,31 @@ mod tests {
     }
 
     #[test]
+    fn read_bytes_rejects_reserved_255_marker() {
+        let mut data = vec![255u8];
+        data.extend_from_slice(&[1u8; 255]);
+        data.push(0);
+        let mut reader = Reader::new(&data);
+        assert!(read_bytes(&mut reader).is_err());
+    }
+
+    #[test]
+    fn bare_vector_rejects_zero_byte_elements() {
+        let mut data = 1000u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0u8; 4]);
+        let mut reader = Reader::new(&data);
+        assert!(read_bare_vector::<RawObject>(&mut reader).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "TL bytes value longer than 0xffffff")]
+    fn write_bytes_rejects_oversized_value() {
+        let value = vec![0u8; 0x0100_0000];
+        let mut out = Vec::new();
+        write_bytes(&mut out, &value);
+    }
+
+    #[test]
     fn invalid_inputs_are_rejected() {
         assert_eq!(i32::from_bytes(&[1, 2]), Err(Error::UnexpectedEof));
         assert_eq!(
