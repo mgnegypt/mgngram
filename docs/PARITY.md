@@ -28,7 +28,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `parser.html`
 - [x] `parser.markdown`
 - [x] `parser.parser`
-- [ ] `file_id`
+- [x] `file_id`
 - [ ] `qrlogin`
 - [ ] `sync`
 - [ ] `utils`

@@ -15,6 +15,7 @@ pub mod crypto;
 pub mod dispatcher;
 pub mod enums;
 pub mod errors;
+pub mod file_id;
 pub mod filters;
 pub mod handlers;
 pub mod parser;
