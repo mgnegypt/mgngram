@@ -66,6 +66,9 @@ impl Dispatcher {
     /// exactly like Kurigram, and `Any` runs at most once per update.
     fn dispatch_pass(&mut self, classified: Option<&(HandlerKind, Event)>, raw: &Event) -> usize {
         let mut ran = 0;
+        // The `Any` extension runs exactly once per update, across all
+        // groups, not once per group.
+        let mut any_ran = false;
         let group_ids: Vec<i32> = self.groups.keys().copied().collect();
         for group_id in group_ids {
             let Some(handlers) = self.groups.get_mut(&group_id) else {
@@ -73,6 +76,9 @@ impl Dispatcher {
             };
             for handler in handlers.iter_mut() {
                 if handler.kind == HandlerKind::Error {
+                    continue;
+                }
+                if handler.kind == HandlerKind::Any && any_ran {
                     continue;
                 }
                 let event = if handler.kind == HandlerKind::RawUpdate {
@@ -95,6 +101,9 @@ impl Dispatcher {
                     continue;
                 }
                 ran += 1;
+                if handler.kind == HandlerKind::Any {
+                    any_ran = true;
+                }
                 match (handler.callback)(event) {
                     Propagation::Stop => return ran,
                     Propagation::Continue => {}
@@ -409,5 +418,23 @@ mod tests {
         );
         assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 1);
         assert_eq!(*log.lock().unwrap(), vec!["start".to_string()]);
+    }
+
+    #[test]
+    fn any_handler_runs_once_across_groups() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        for group in [0, 1] {
+            let seen = log.clone();
+            dispatcher.add_handler(
+                Handler::new(HandlerKind::Any, move |_| {
+                    seen.lock().unwrap().push(format!("any-{group}"));
+                    Propagation::NextGroup
+                }),
+                group,
+            );
+        }
+        assert_eq!(dispatcher.dispatch_update(message_update("hi", false)), 1);
+        assert_eq!(*log.lock().unwrap(), vec!["any-0".to_string()]);
     }
 }
