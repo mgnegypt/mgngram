@@ -13,7 +13,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 num-bigint = "0.5"
 getrandom = "0.4"
-tokio = { version = "1.55", features = ["net", "io-util", "time", "rt", "macros"] }
+flate2 = "1.1"
+tokio = { version = "1.55", features = ["net", "io-util", "time", "rt", "macros", "sync"] }
 
 [lints]
 workspace = true

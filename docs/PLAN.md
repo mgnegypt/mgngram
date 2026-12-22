@@ -35,12 +35,19 @@
 - اختبارات على vectors معروفة: AES متعايرة مع OpenSSL، وRSA مع Python pow،
   ونقل رايح جاي على سوكيت محلي. المجموع 1665 اختبار ناجح.
 
-## المرحلة 3: الجلسة والمصادقة
+## المرحلة 3: الجلسة والمصادقة — اتبنت، والإثبات الحي مستني إذن الشبكة
 
-- إنشاء auth key، والرسائل المشفرة، وmsg_id والـ seq والـ acks والـ containers.
-- invoke للـ raw functions، والتعامل مع FloodWait والـ DC migration والـ ping.
-- تسجيل دخول bot وuser، وQR login، وكلمة سر التحقق بخطوتين (SRP).
-- إثبات حي: get_me وبعت رسالة من حساب حقيقي.
+- إنشاء auth key بـ DH handshake كامل مع فحوصات الأمان، والرسائل المشفرة،
+  وmsg_id والـ seq والـ acks والـ containers وفك gzip_packed.
+- invoke للـ raw functions مع توجيه rpc_result وrpc_error، واسترداد
+  bad_server_salt، وfuture salts، وping وping worker. FloodWait والـ DC
+  migration بييجوا مع طبقة الـ client في المرحلة 6.
+- تسجيل دخول bot وuser (كود تليفون وsign up)، وQR login token، وكلمة سر
+  التحقق بخطوتين (SRP بـ PBKDF2 متعايرة مع Python).
+- إثبات حي: examples/live_check.rs بيخلق auth key على DC2 وينادي
+  help.getConfig ويعمل ping. لسه ما اتنفذش: شبكة الـ VM قافلة TCP المباشر
+  (other_tcp Deny) والسيرفر بيرد بـ reset. get_me وبعت رسالة محتاجين كمان
+  بيانات حساب (api_id/api_hash وتوكن أو رقم).
 
 ## المرحلة 4: التخزين والتحديثات
 

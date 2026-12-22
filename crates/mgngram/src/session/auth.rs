@@ -1,0 +1,326 @@
+// Auth key creation, mirroring Kurigram's `pyrogram.session.auth.Auth`:
+// the MTProto DH handshake from https://core.telegram.org/mtproto/auth_key
+
+use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha1::{Digest, Sha1};
+
+use mgngram_tl::generated::functions::{ReqDHParams, ReqPqMulti, SetClientDHParams};
+use mgngram_tl::generated::types::{
+    ClientDHInnerData, PQInnerData, ResPQ, ServerDHInnerData, ServerDHParams,
+    SetClientDHParamsAnswer,
+};
+use mgngram_tl::{TlDeserialize, TlSerialize};
+
+use crate::connection::proxy::Proxy;
+use crate::connection::transport::{TcpTransport, TransportKind};
+use crate::crypto::{aes, prime, rsa};
+
+/// The result of a successful auth key creation.
+#[derive(Debug, Clone)]
+pub struct AuthKey {
+    /// The 256-byte auth key.
+    pub key: [u8; 256],
+    /// The initial server salt.
+    pub server_salt: i64,
+    /// Server time minus local time, in seconds.
+    pub time_offset: f64,
+}
+
+/// Creates a new auth key against the given DC address, retrying the whole
+/// handshake up to 5 times as Kurigram does.
+///
+/// # Errors
+///
+/// Returns an I/O error when the handshake fails after all retries.
+///
+/// # Panics
+///
+/// Panics if the operating system random source fails.
+pub async fn create_auth_key(
+    address: (&str, u16),
+    dc_id: i16,
+    proxy: Option<&Proxy>,
+) -> io::Result<AuthKey> {
+    let mut last_error = None;
+    for _ in 0..5 {
+        match create_once(address, dc_id, proxy).await {
+            Ok(auth_key) => return Ok(auth_key),
+            Err(error) => {
+                last_error = Some(error);
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+    Err(last_error.expect("at least one attempt"))
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
+}
+
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+fn msg_id(server_time: f64) -> i64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let id = (server_time * 4_294_967_296.0) as i64;
+    id & !0b11
+}
+
+async fn invoke_unencrypted<T: TlSerialize>(
+    transport: &mut TcpTransport,
+    query: &T,
+    server_time: f64,
+) -> io::Result<Vec<u8>> {
+    let body = query.to_bytes();
+    let mut packet = Vec::with_capacity(20 + body.len());
+    packet.extend_from_slice(&[0u8; 8]);
+    packet.extend_from_slice(&msg_id(server_time).to_le_bytes());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    packet.extend_from_slice(&(body.len() as i32).to_le_bytes());
+    packet.extend_from_slice(&body);
+    transport.send(&packet).await?;
+    let response = transport
+        .recv()
+        .await?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"))?;
+    if response.len() < 20 {
+        return Err(invalid("unencrypted response too short"));
+    }
+    Ok(response[20..].to_vec())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_once(
+    address: (&str, u16),
+    dc_id: i16,
+    proxy: Option<&Proxy>,
+) -> io::Result<AuthKey> {
+    let mut transport =
+        TcpTransport::connect(address, TransportKind::Abridged, proxy, dc_id).await?;
+
+    // Step 1-2: req_pq_multi -> resPQ
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).expect("OS random source");
+    let response = invoke_unencrypted(&mut transport, &ReqPqMulti { nonce }, now_seconds()).await?;
+    let ResPQ::ResPQ {
+        nonce: response_nonce,
+        server_nonce,
+        pq,
+        server_public_key_fingerprints,
+    } = ResPQ::from_bytes(&response).map_err(|_| invalid("bad resPQ"))?;
+    if response_nonce != nonce {
+        return Err(invalid("resPQ nonce mismatch"));
+    }
+    let fingerprint = server_public_key_fingerprints
+        .iter()
+        .copied()
+        .find(|candidate| rsa::server_public_key(*candidate).is_some())
+        .ok_or_else(|| invalid("no known server public key fingerprint"))?;
+
+    // Step 3: factor pq
+    let pq_value = pq
+        .iter()
+        .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+    let factor = prime::decompose(pq_value);
+    let (p, q) = if factor < pq_value / factor {
+        (factor, pq_value / factor)
+    } else {
+        (pq_value / factor, factor)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let (p_bytes, q_bytes) = ((p as u32).to_be_bytes(), (q as u32).to_be_bytes());
+
+    // Step 4: p_q_inner_data, RSA-encrypted
+    let mut new_nonce = [0u8; 32];
+    getrandom::fill(&mut new_nonce).expect("OS random source");
+    let inner = PQInnerData::PQInnerData {
+        pq: pq.clone(),
+        p: p_bytes.to_vec(),
+        q: q_bytes.to_vec(),
+        nonce,
+        server_nonce,
+        new_nonce,
+    }
+    .to_bytes();
+    let mut data_with_hash = Sha1::digest(&inner).to_vec();
+    data_with_hash.extend_from_slice(&inner);
+    let padding_len = (255 - data_with_hash.len() % 255) % 255;
+    let mut padding = vec![0u8; padding_len];
+    getrandom::fill(&mut padding).expect("OS random source");
+    data_with_hash.extend_from_slice(&padding);
+    let encrypted_data =
+        rsa::encrypt(&data_with_hash, fingerprint).map_err(|_| invalid("RSA encryption failed"))?;
+
+    // Step 5: req_DH_params -> server_DH_params_ok
+    let response = invoke_unencrypted(
+        &mut transport,
+        &ReqDHParams {
+            nonce,
+            server_nonce,
+            p: p_bytes.to_vec(),
+            q: q_bytes.to_vec(),
+            public_key_fingerprint: fingerprint,
+            encrypted_data: encrypted_data.to_vec(),
+        },
+        now_seconds(),
+    )
+    .await?;
+    let ServerDHParams::ServerDHParamsOk {
+        nonce: dh_nonce,
+        server_nonce: dh_server_nonce,
+        encrypted_answer,
+    } = ServerDHParams::from_bytes(&response).map_err(|_| invalid("bad server_DH_params"))?
+    else {
+        return Err(invalid("server_DH_params_fail"));
+    };
+    if dh_nonce != nonce || dh_server_nonce != server_nonce {
+        return Err(invalid("server_DH_params nonce mismatch"));
+    }
+
+    let tmp_aes_key = {
+        let mut key = [0u8; 32];
+        key[..20].copy_from_slice(&Sha1::digest(
+            [new_nonce.as_slice(), &server_nonce].concat(),
+        ));
+        key[20..]
+            .copy_from_slice(&Sha1::digest([server_nonce.as_slice(), &new_nonce].concat())[..12]);
+        key
+    };
+    let tmp_aes_iv = {
+        let mut iv = [0u8; 32];
+        iv[..8]
+            .copy_from_slice(&Sha1::digest([server_nonce.as_slice(), &new_nonce].concat())[12..]);
+        iv[8..28].copy_from_slice(&Sha1::digest([new_nonce.as_slice(), &new_nonce].concat()));
+        iv[28..].copy_from_slice(&new_nonce[..4]);
+        iv
+    };
+
+    let answer_with_hash = aes::ige256_decrypt(&encrypted_answer, &tmp_aes_key, &tmp_aes_iv)
+        .map_err(|_| invalid("bad encrypted DH answer length"))?;
+    if answer_with_hash.len() < 20 {
+        return Err(invalid("DH answer too short"));
+    }
+    let ServerDHInnerData::ServerDHInnerData {
+        nonce: inner_nonce,
+        server_nonce: inner_server_nonce,
+        g,
+        dh_prime,
+        g_a,
+        server_time,
+    } = ServerDHInnerData::from_bytes(&answer_with_hash[20..])
+        .map_err(|_| invalid("bad server_DH_inner_data"))?;
+    if inner_nonce != nonce || inner_server_nonce != server_nonce {
+        return Err(invalid("server_DH_inner_data nonce mismatch"));
+    }
+    let time_offset = f64::from(server_time) - now_seconds();
+
+    // Security checks: prime, g, g_a ranges, SHA1 of the answer.
+    if dh_prime != prime::dh_prime_bytes() {
+        return Err(invalid("DH prime mismatch"));
+    }
+    let prime_bytes = &dh_prime;
+    let check_range = |value: &[u8]| -> bool {
+        // 2^(2048-64) < value < prime - 2^(2048-64), compared as big-endian
+        // 256-byte strings.
+        let mut lower = [0u8; 256];
+        lower[8] = 1;
+        let mut upper = prime_bytes.clone();
+        // upper -= 2^(2048-64)
+        let mut borrow = 1u16;
+        for index in (0..=8).rev() {
+            let byte = u16::from(upper[index]);
+            if byte >= borrow {
+                upper[index] = u8::try_from(byte - borrow).expect("fits");
+                borrow = 0;
+            } else {
+                upper[index] = u8::try_from(byte + 256 - borrow).expect("fits");
+                borrow = 1;
+            }
+        }
+        let mut padded = [0u8; 256];
+        padded[256 - value.len()..].copy_from_slice(value);
+        padded > lower && padded[..] < upper[..]
+    };
+    if g <= 1 || !check_range(&g_a) {
+        return Err(invalid("DH g/g_a validation failed"));
+    }
+    let answer = ServerDHInnerData::ServerDHInnerData {
+        nonce,
+        server_nonce,
+        g,
+        dh_prime: dh_prime.clone(),
+        g_a: g_a.clone(),
+        server_time,
+    }
+    .to_bytes();
+    if answer_with_hash[..20] != Sha1::digest(&answer)[..] {
+        return Err(invalid("DH answer SHA1 mismatch"));
+    }
+
+    // Step 6: client_DH_inner_data, AES-IGE encrypted
+    let mut b = [0u8; 256];
+    getrandom::fill(&mut b).expect("OS random source");
+    let g_b = prime::modpow_bytes(&g.to_be_bytes(), &b, prime_bytes);
+    if !check_range(&g_b) {
+        return Err(invalid("DH g_b validation failed"));
+    }
+    let client_inner = ClientDHInnerData::ClientDHInnerData {
+        nonce,
+        server_nonce,
+        retry_id: 0,
+        g_b: g_b.clone(),
+    }
+    .to_bytes();
+    let mut client_with_hash = Sha1::digest(&client_inner).to_vec();
+    client_with_hash.extend_from_slice(&client_inner);
+    let padding_len = (16 - client_with_hash.len() % 16) % 16;
+    let mut padding = vec![0u8; padding_len];
+    getrandom::fill(&mut padding).expect("OS random source");
+    client_with_hash.extend_from_slice(&padding);
+    let encrypted_client = aes::ige256_encrypt(&client_with_hash, &tmp_aes_key, &tmp_aes_iv)
+        .map_err(|_| invalid("client DH encryption failed"))?;
+
+    let response = invoke_unencrypted(
+        &mut transport,
+        &SetClientDHParams {
+            nonce,
+            server_nonce,
+            encrypted_data: encrypted_client,
+        },
+        now_seconds() + time_offset,
+    )
+    .await?;
+    let answer = SetClientDHParamsAnswer::from_bytes(&response)
+        .map_err(|_| invalid("bad set_client_DH_params answer"))?;
+    let SetClientDHParamsAnswer::DhGenOk {
+        nonce: gen_nonce,
+        server_nonce: gen_server_nonce,
+        ..
+    } = answer
+    else {
+        return Err(invalid("dh_gen_retry/dh_gen_fail"));
+    };
+    if gen_nonce != nonce || gen_server_nonce != server_nonce {
+        return Err(invalid("dh_gen_ok nonce mismatch"));
+    }
+
+    // Step 7-9: auth key and initial salt
+    let auth_key_bytes = prime::modpow_bytes(&g_a, &b, prime_bytes);
+    let mut key = [0u8; 256];
+    key.copy_from_slice(&auth_key_bytes[auth_key_bytes.len() - 256..]);
+    let mut salt_bytes = [0u8; 8];
+    for index in 0..8 {
+        salt_bytes[index] = new_nonce[index] ^ server_nonce[index];
+    }
+    Ok(AuthKey {
+        key,
+        server_salt: i64::from_le_bytes(salt_bytes),
+        time_offset,
+    })
+}

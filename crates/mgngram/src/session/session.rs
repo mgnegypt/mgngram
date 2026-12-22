@@ -1,0 +1,479 @@
+// An MTProto session, mirroring Kurigram's `pyrogram.session.session.Session`
+// core: invoke with rpc_result routing, acks, bad-salt recovery, future
+// salts, ping, and an updates channel for everything that is not a reply.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+use mgngram_tl::core::{Message, MsgContainer};
+use mgngram_tl::generated::functions::{GetFutureSalts, Ping, PingDelayDisconnect};
+use mgngram_tl::generated::types::{BadMsgNotification, MsgsAck, Pong, RpcError, RpcResult};
+use mgngram_tl::{RawObject, TlDeserialize, TlFunction, TlSerialize};
+
+use super::auth::{AuthKey, create_auth_key};
+use crate::connection::proxy::Proxy;
+use crate::connection::transport::{TcpTransport, TransportKind};
+use crate::crypto::mtproto;
+
+/// What can go wrong invoking a query on a session.
+#[derive(Debug)]
+pub enum SessionError {
+    /// The connection failed or closed.
+    Io(io::Error),
+    /// The server returned an RPC error.
+    Rpc {
+        /// RPC error code.
+        code: i32,
+        /// RPC error message, e.g. `FLOOD_WAIT_10`.
+        message: String,
+    },
+    /// The reply did not parse.
+    Malformed(String),
+    /// No reply arrived in time.
+    Timeout,
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionError::Io(error) => write!(f, "session I/O error: {error}"),
+            SessionError::Rpc { code, message } => write!(f, "RPC error {code}: {message}"),
+            SessionError::Malformed(what) => write!(f, "malformed reply: {what}"),
+            SessionError::Timeout => write!(f, "session invoke timed out"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<io::Error> for SessionError {
+    fn from(error: io::Error) -> Self {
+        SessionError::Io(error)
+    }
+}
+
+type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Vec<u8>, SessionError>>>>>;
+
+struct Inner {
+    transport: Mutex<TcpTransport>,
+    auth_key: [u8; 256],
+    auth_key_id: [u8; 8],
+    session_id: [u8; 8],
+    salt: Mutex<i64>,
+    seq_counter: Mutex<i32>,
+    last_msg_id: Mutex<i64>,
+    time_offset: Mutex<f64>,
+    pending: Pending,
+    pending_acks: Mutex<Vec<i64>>,
+    updates: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+/// A connected `MTProto` session.
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<Inner>,
+}
+
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+impl Session {
+    /// Connects to a DC, creating a fresh auth key, and starts the receive
+    /// loop. Updates that are not replies arrive on the returned receiver as
+    /// raw TL bodies.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting or creating the auth key fails.
+    pub async fn connect(
+        address: (&str, u16),
+        dc_id: i16,
+        proxy: Option<&Proxy>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), SessionError> {
+        let auth = create_auth_key(address, dc_id, proxy).await?;
+        Self::connect_with_auth_key(address, dc_id, proxy, auth).await
+    }
+
+    /// Connects with an existing auth key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operating system random source fails.
+    pub async fn connect_with_auth_key(
+        address: (&str, u16),
+        dc_id: i16,
+        proxy: Option<&Proxy>,
+        auth: AuthKey,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), SessionError> {
+        let transport =
+            TcpTransport::connect(address, TransportKind::Abridged, proxy, dc_id).await?;
+        let (updates_tx, updates_rx) = mpsc::unbounded_channel();
+        let mut session_id = [0u8; 8];
+        getrandom::fill(&mut session_id).expect("OS random source");
+        let inner = Arc::new(Inner {
+            transport: Mutex::new(transport),
+            auth_key_id: mtproto::auth_key_id(&auth.key),
+            auth_key: auth.key,
+            session_id,
+            salt: Mutex::new(auth.server_salt),
+            seq_counter: Mutex::new(0),
+            last_msg_id: Mutex::new(0),
+            time_offset: Mutex::new(auth.time_offset),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending_acks: Mutex::new(Vec::new()),
+            updates: updates_tx,
+        });
+        let session = Session { inner };
+        let recv_session = session.clone();
+        tokio::spawn(async move {
+            recv_session.recv_loop().await;
+        });
+        Ok((session, updates_rx))
+    }
+
+    async fn next_msg_id(&self) -> i64 {
+        let offset = *self.inner.time_offset.lock().await;
+        #[allow(clippy::cast_possible_truncation)]
+        let base = ((now_seconds() + offset) * 4_294_967_296.0) as i64 & !0b11;
+        let mut last = self.inner.last_msg_id.lock().await;
+        let id = if base <= *last { *last + 4 } else { base };
+        *last = id;
+        id
+    }
+
+    async fn next_seq_no(&self, content_related: bool) -> i32 {
+        let mut counter = self.inner.seq_counter.lock().await;
+        let seq_no = *counter * 2 + i32::from(content_related);
+        if content_related {
+            *counter += 1;
+        }
+        seq_no
+    }
+
+    /// Sends one TL body and, when `wait_response`, registers a pending
+    /// result keyed by the message id.
+    async fn send_body(
+        &self,
+        body: Vec<u8>,
+        content_related: bool,
+        wait_response: bool,
+    ) -> Result<Option<oneshot::Receiver<Result<Vec<u8>, SessionError>>>, SessionError> {
+        let msg_id = self.next_msg_id().await;
+        let seq_no = self.next_seq_no(content_related).await;
+        let message = Message {
+            msg_id,
+            seq_no,
+            body: RawObject(body),
+        };
+        let receiver = if wait_response {
+            let (sender, receiver) = oneshot::channel();
+            self.inner.pending.lock().await.insert(msg_id, sender);
+            Some(receiver)
+        } else {
+            None
+        };
+        let salt = *self.inner.salt.lock().await;
+        let packet = mtproto::pack(
+            &message,
+            salt,
+            &self.inner.session_id,
+            &self.inner.auth_key,
+            &self.inner.auth_key_id,
+        );
+        let result = self.inner.transport.lock().await.send(&packet).await;
+        if let Err(error) = result {
+            self.inner.pending.lock().await.remove(&msg_id);
+            return Err(SessionError::Io(error));
+        }
+        Ok(receiver)
+    }
+
+    /// Invokes a TL function and waits for its typed response, retrying once
+    /// on a bad server salt with the salt the server offered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] on I/O failure, RPC error, or timeout.
+    pub async fn invoke<T: TlFunction>(&self, query: &T) -> Result<T::Response, SessionError> {
+        let bytes = self.invoke_raw(query.to_bytes()).await?;
+        T::Response::from_bytes(&bytes)
+            .map_err(|_| SessionError::Malformed("response did not parse".to_owned()))
+    }
+
+    /// Invokes a raw TL body and returns the raw result bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] on I/O failure, RPC error, or timeout.
+    pub async fn invoke_raw(&self, body: Vec<u8>) -> Result<Vec<u8>, SessionError> {
+        for attempt in 0..2 {
+            let receiver = self
+                .send_body(body.clone(), true, true)
+                .await?
+                .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
+            match tokio::time::timeout(Duration::from_secs(15), receiver).await {
+                Ok(Ok(result)) => match result {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(SessionError::Malformed(message))
+                        if message == "bad_server_salt" && attempt == 0 => {}
+                    Err(error) => return Err(error),
+                },
+                Ok(Err(_)) => {
+                    return Err(SessionError::Io(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "session closed",
+                    )));
+                }
+                Err(_) => return Err(SessionError::Timeout),
+            }
+        }
+        Err(SessionError::Timeout)
+    }
+
+    /// Sends a ping and waits for the pong.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] when the ping fails.
+    pub async fn ping(&self) -> Result<(), SessionError> {
+        let ping_id = self.next_msg_id().await;
+        let receiver = self
+            .send_body(Ping { ping_id }.to_bytes(), false, true)
+            .await?
+            .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
+        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
+            Ok(Ok(Ok(_))) => Ok(()),
+            _ => Err(SessionError::Timeout),
+        }
+    }
+
+    /// Fetches future salts and adopts the currently valid one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] when the request fails.
+    pub async fn update_future_salts(&self) -> Result<(), SessionError> {
+        let salts = self.invoke(&GetFutureSalts { num: 64 }).await?;
+        let offset = *self.inner.time_offset.lock().await;
+        let server_now = now_seconds() + offset;
+        let mut current = None;
+        for salt in &salts.salts {
+            if f64::from(salt.valid_since) <= server_now {
+                current = Some(salt.salt);
+            }
+        }
+        if let Some(salt) = current {
+            *self.inner.salt.lock().await = salt;
+        }
+        Ok(())
+    }
+
+    /// Starts the ping worker: `ping_delay_disconnect` every 5 seconds,
+    /// as Kurigram's `ping_worker` does.
+    pub fn start_ping_worker(&self) {
+        let session = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let ping_id = session.next_msg_id().await;
+                let _ = session
+                    .send_body(
+                        PingDelayDisconnect {
+                            ping_id,
+                            disconnect_delay: 25,
+                        }
+                        .to_bytes(),
+                        false,
+                        false,
+                    )
+                    .await;
+            }
+        });
+    }
+
+    async fn recv_loop(&self) {
+        loop {
+            let packet = {
+                let mut transport = self.inner.transport.lock().await;
+                match transport.recv().await {
+                    Ok(Some(packet)) => packet,
+                    _ => break,
+                }
+            };
+            if packet.len() == 4 {
+                // Transport error code; Kurigram restarts the session here.
+                break;
+            }
+            let Ok(message) = mtproto::unpack(
+                &packet,
+                &self.inner.session_id,
+                &self.inner.auth_key,
+                &self.inner.auth_key_id,
+            ) else {
+                continue;
+            };
+            let messages = if message.body.0.starts_with(&MsgContainer::ID.to_le_bytes()) {
+                match MsgContainer::from_bytes(&message.body.0) {
+                    Ok(container) => container.messages,
+                    Err(_) => continue,
+                }
+            } else {
+                vec![message]
+            };
+            for msg in messages {
+                self.handle_message(msg).await;
+            }
+            self.flush_acks().await;
+        }
+        // Fail every waiter so invokes do not hang on a dead session.
+        let mut pending = self.inner.pending.lock().await;
+        for (_, sender) in pending.drain() {
+            let _ = sender.send(Err(SessionError::Io(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "session closed",
+            ))));
+        }
+    }
+
+    async fn flush_acks(&self) {
+        let acks = {
+            let mut pending = self.inner.pending_acks.lock().await;
+            if pending.len() < 10 {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
+        let body = MsgsAck::MsgsAck { msg_ids: acks }.to_bytes();
+        let _ = self.send_body(body, false, false).await;
+    }
+
+    async fn handle_message(&self, msg: Message) {
+        if msg.seq_no % 2 != 0 {
+            self.inner.pending_acks.lock().await.push(msg.msg_id);
+        }
+        let body = &msg.body.0;
+        if body.len() < 4 {
+            return;
+        }
+        let constructor = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        match constructor {
+            0xf35c_6d01 => {
+                // rpc_result
+                if let Ok(RpcResult::RpcResult { req_msg_id, result }) = RpcResult::from_bytes(body)
+                {
+                    let result_bytes = inflate_if_packed(&result.0);
+                    let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
+                        match RpcError::from_bytes(&result_bytes) {
+                            Ok(RpcError::RpcError {
+                                error_code,
+                                error_message,
+                            }) => Err(SessionError::Rpc {
+                                code: error_code,
+                                message: error_message,
+                            }),
+                            _ => Err(SessionError::Malformed("bad rpc_error".to_owned())),
+                        }
+                    } else {
+                        Ok(result_bytes)
+                    };
+                    self.resolve(req_msg_id, result).await;
+                }
+            }
+            0x3477_73c5 => {
+                // pong
+                if let Ok(Pong::Pong { msg_id, .. }) = Pong::from_bytes(body) {
+                    self.resolve(msg_id, Ok(body.clone())).await;
+                }
+            }
+            0xedab_447b | 0xa7ef_f811 => {
+                // bad_server_salt / bad_msg_notification
+                if let Ok(notification) = BadMsgNotification::from_bytes(body) {
+                    match notification {
+                        BadMsgNotification::BadServerSalt {
+                            bad_msg_id,
+                            new_server_salt,
+                            ..
+                        } => {
+                            *self.inner.salt.lock().await = new_server_salt;
+                            self.resolve(
+                                bad_msg_id,
+                                Err(SessionError::Malformed("bad_server_salt".to_owned())),
+                            )
+                            .await;
+                        }
+                        BadMsgNotification::BadMsgNotification { bad_msg_id, .. } => {
+                            self.resolve(
+                                bad_msg_id,
+                                Err(SessionError::Malformed("bad_msg_notification".to_owned())),
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+            0xae50_0895 => {
+                // future_salts, routed by req_msg_id inside the body
+                if let Ok(salts) = mgngram_tl::core::FutureSalts::from_bytes(body) {
+                    self.resolve(salts.req_msg_id, Ok(body.clone())).await;
+                }
+            }
+            0x9ec2_0908 | 0x62d6_b459 | 0x73f1_f8dc => {
+                // new_session_created, msgs_ack, nested container: no waiter
+            }
+            _ => {
+                let _ = self.inner.updates.send(inflate_if_packed(body));
+            }
+        }
+    }
+
+    async fn resolve(&self, msg_id: i64, result: Result<Vec<u8>, SessionError>) {
+        if let Some(sender) = self.inner.pending.lock().await.remove(&msg_id) {
+            let _ = sender.send(result);
+        }
+    }
+}
+
+/// Inflates a `gzip_packed` body, as Kurigram's reader returns the inner
+/// object directly.
+fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
+    use std::io::Read as _;
+    if body.starts_with(&0x3072_cfa1u32.to_le_bytes())
+        && let Ok(packed) = mgngram_tl::core::GzipPacked::from_bytes(body)
+    {
+        let mut decoder = flate2::read::GzDecoder::new(&packed.packed_data[..]);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_ok() {
+            return out;
+        }
+    }
+    body.to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn inflate_if_packed_roundtrip() {
+        let inner = vec![1, 0, 0, 0, 42, 0, 0, 0];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&inner).unwrap();
+        let packed = mgngram_tl::core::GzipPacked {
+            packed_data: encoder.finish().unwrap(),
+        };
+        assert_eq!(inflate_if_packed(&packed.to_bytes()), inner);
+        assert_eq!(inflate_if_packed(&inner), inner);
+    }
+}
