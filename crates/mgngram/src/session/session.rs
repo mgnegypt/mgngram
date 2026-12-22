@@ -500,6 +500,8 @@ impl Session {
 
 /// Inflates a `gzip_packed` body, as Kurigram's reader returns the inner
 /// object directly.
+const MAX_DECOMPRESSED_SIZE: u64 = 16 * 1024 * 1024;
+
 fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
     use std::io::Read as _;
     if body.starts_with(&0x3072_cfa1u32.to_le_bytes())
@@ -509,7 +511,6 @@ fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         // Bound decompression: a small gzip_packed body must not expand
         // without limit and exhaust memory.
-        const MAX_DECOMPRESSED_SIZE: u64 = 16 * 1024 * 1024;
         if decoder
             .take(MAX_DECOMPRESSED_SIZE + 1)
             .read_to_end(&mut out)
