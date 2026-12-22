@@ -87,8 +87,13 @@
 - أول شريحة: الـ enums الـ 46 كلهم، وأخطاء RPC بجدول Kurigram الكامل
   (945 خطأ معروف)، وparser الـ HTML والـ Markdown رايح جاي مع entities
   بأوفست UTF-16، ونوع MessageEntity بتحويل raw TL رايح جاي من غير فقد.
-- اللي لسه بره الشريحة دي ومعلن: باقي الـ 535 type class، وfile_id فك
-  وتركيب. مفيش methods أو calls قبل ثبات types/parser.
+- شريحة file_id: فك وتركيب كامل byte-for-byte بvectors مسجلة من
+  Kurigram نفسه لكل أنواع الميديا ومصادر الـthumbnail وتخطيطات
+  الإصدارات، وfile_unique_id. مسارين encode عند Kurigram ما بيرجعوش
+  roundtrip (web location وweb unique) اتصلحوا من الجذر على التخطيط
+  اللي decoder Kurigram نفسه بيقراه، وموثقين في الكود.
+- اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
+  مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي
   للرسائل.
 
