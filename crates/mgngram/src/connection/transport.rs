@@ -5,6 +5,7 @@
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use sha2::{Digest, Sha256};
 
@@ -45,27 +46,41 @@ const RESERVED_PREFIXES: [&[u8; 4]; 7] = [
 
 /// A connected TCP transport speaking one `MTProto` packet framing.
 pub struct TcpTransport {
-    stream: TcpStream,
+    sender: TcpTransportSender,
+    receiver: TcpTransportReceiver,
+}
+
+/// The sending half of a split transport. Sending never blocks on a
+/// concurrent receive, mirroring Kurigram's separate reader/writer tasks.
+pub struct TcpTransportSender {
+    stream: OwnedWriteHalf,
     kind: TransportKind,
     seq_no: u32,
     encrypt: Option<Ctr256>,
-    decrypt: Option<Ctr256>,
-    fake_tls: Option<FakeTlsRecords>,
+    fake_tls: Option<FakeTlsSend>,
 }
 
-/// The TLS record layer an ee-prefixed `MTProxy` speaks after its greeting:
-/// the obfuscated2 stream cut into application-data records.
-struct FakeTlsRecords {
+/// The receiving half of a split transport.
+pub struct TcpTransportReceiver {
+    stream: OwnedReadHalf,
+    kind: TransportKind,
+    decrypt: Option<Ctr256>,
+    fake_tls_buffer: Option<Vec<u8>>,
+}
+
+/// The sending side of the fake-TLS record layer.
+struct FakeTlsSend {
     prologue: Vec<u8>,
-    buffer: Vec<u8>,
     sent_change_cipher_spec: bool,
 }
 
+// The TLS record layer an ee-prefixed MTProxy speaks after its greeting:
+// the obfuscated2 stream cut into application-data records.
 const APPLICATION_DATA_PREFIX: [u8; 3] = [0x17, 0x03, 0x03];
 const CHANGE_CIPHER_SPEC: [u8; 6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
 const MAX_RECORD_PAYLOAD: usize = 2878;
 
-impl FakeTlsRecords {
+impl FakeTlsSend {
     fn wrap(&mut self, data: &[u8]) -> Vec<u8> {
         let mut payload = std::mem::take(&mut self.prologue);
         payload.extend_from_slice(data);
@@ -97,6 +112,7 @@ impl TcpTransport {
     /// # Panics
     ///
     /// Panics if the operating system random source fails.
+    #[allow(clippy::too_many_lines)]
     pub async fn connect(
         destination: (&str, u16),
         kind: TransportKind,
@@ -136,22 +152,30 @@ impl TcpTransport {
             let (header, encrypt, decrypt) = obfuscated2_header(Some(bare_secret), tag, dc_id);
             let fake_tls = if let Some(domain) = domain {
                 greet_fake_tls_proxy(&mut stream, &domain, bare_secret).await?;
-                Some(FakeTlsRecords {
+                Some(FakeTlsSend {
                     prologue: header.to_vec(),
-                    buffer: Vec::new(),
                     sent_change_cipher_spec: false,
                 })
             } else {
                 stream.write_all(&header).await?;
                 None
             };
+            let has_fake_tls = fake_tls.is_some();
+            let (read_half, write_half) = stream.into_split();
             return Ok(Self {
-                stream,
-                kind: framing,
-                seq_no: 0,
-                encrypt: Some(encrypt),
-                decrypt: Some(decrypt),
-                fake_tls,
+                sender: TcpTransportSender {
+                    stream: write_half,
+                    kind: framing,
+                    seq_no: 0,
+                    encrypt: Some(encrypt),
+                    fake_tls,
+                },
+                receiver: TcpTransportReceiver {
+                    stream: read_half,
+                    kind: framing,
+                    decrypt: Some(decrypt),
+                    fake_tls_buffer: has_fake_tls.then(Vec::new),
+                },
             });
         }
 
@@ -186,22 +210,61 @@ impl TcpTransport {
             }
         };
 
+        let (read_half, write_half) = stream.into_split();
         Ok(Self {
-            stream,
-            kind,
-            seq_no: 0,
-            encrypt,
-            decrypt,
-            fake_tls: None,
+            sender: TcpTransportSender {
+                stream: write_half,
+                kind,
+                seq_no: 0,
+                encrypt,
+                fake_tls: None,
+            },
+            receiver: TcpTransportReceiver {
+                stream: read_half,
+                kind,
+                decrypt,
+                fake_tls_buffer: None,
+            },
         })
     }
 
     /// The framing this transport speaks.
     #[must_use]
     pub fn kind(&self) -> TransportKind {
-        self.kind
+        self.sender.kind
     }
 
+    /// Splits into independent sending and receiving halves so a session
+    /// can send while its receive loop is parked on a read.
+    #[must_use]
+    pub fn split(self) -> (TcpTransportSender, TcpTransportReceiver) {
+        (self.sender, self.receiver)
+    }
+
+    /// Sends one packet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when writing fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operating system random source fails (padded framing).
+    pub async fn send(&mut self, data: &[u8]) -> io::Result<()> {
+        self.sender.send(data).await
+    }
+
+    /// Receives one packet, or `None` when the connection closed cleanly.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when reading fails or the framing is invalid.
+    pub async fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.receiver.recv().await
+    }
+}
+
+impl TcpTransportSender {
     /// Sends one packet.
     ///
     /// # Errors
@@ -223,7 +286,9 @@ impl TcpTransport {
         };
         self.stream.write_all(&packet).await
     }
+}
 
+impl TcpTransportReceiver {
     /// Receives one packet, or `None` when the connection closed cleanly.
     ///
     /// # Errors
@@ -293,7 +358,7 @@ impl TcpTransport {
 
     async fn read_decrypted(&mut self, length: usize) -> io::Result<Option<Vec<u8>>> {
         let mut buffer = vec![0u8; length];
-        if self.fake_tls.is_some() {
+        if self.fake_tls_buffer.is_some() {
             if !self.read_from_records(&mut buffer).await? {
                 return Ok(None);
             }
@@ -314,28 +379,26 @@ impl TcpTransport {
     }
 }
 
-impl TcpTransport {
+impl TcpTransportReceiver {
     async fn read_from_records(&mut self, out: &mut [u8]) -> io::Result<bool> {
         while self
-            .fake_tls
+            .fake_tls_buffer
             .as_ref()
             .expect("fake_tls present")
-            .buffer
             .len()
             < out.len()
         {
             let Some(record) = self.read_one_record().await? else {
                 return Ok(false);
             };
-            self.fake_tls
+            self.fake_tls_buffer
                 .as_mut()
                 .expect("fake_tls present")
-                .buffer
                 .extend_from_slice(&record);
         }
-        let records = self.fake_tls.as_mut().expect("fake_tls present");
-        out.copy_from_slice(&records.buffer[..out.len()]);
-        records.buffer.drain(..out.len());
+        let buffer = self.fake_tls_buffer.as_mut().expect("fake_tls present");
+        out.copy_from_slice(&buffer[..out.len()]);
+        buffer.drain(..out.len());
         Ok(true)
     }
 
@@ -359,7 +422,10 @@ impl TcpTransport {
     }
 }
 
-async fn read_exact_or_eof(stream: &mut TcpStream, out: &mut [u8]) -> io::Result<bool> {
+async fn read_exact_or_eof<S: AsyncReadExt + Unpin>(
+    stream: &mut S,
+    out: &mut [u8],
+) -> io::Result<bool> {
     let mut filled = 0;
     while filled < out.len() {
         let read = stream.read(&mut out[filled..]).await?;
@@ -644,5 +710,41 @@ mod tests {
             drop(transport);
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn split_sender_sends_while_receiver_is_parked() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut marker = [0u8; 1];
+            socket.read_exact(&mut marker).await.unwrap();
+            let mut buffer = [0u8; 5];
+            socket.read_exact(&mut buffer).await.unwrap();
+            buffer
+        });
+        let transport = TcpTransport::connect(
+            ("127.0.0.1", address.port()),
+            TransportKind::Abridged,
+            None,
+            2,
+        )
+        .await
+        .unwrap();
+        let (mut sender, mut receiver) = transport.split();
+        let recv_task = tokio::spawn(async move { receiver.recv().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Regression: this send used to wait behind the parked receive
+        // until the server closed the idle session.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sender.send(&[1, 2, 3, 4]),
+        )
+        .await
+        .expect("send must not block behind recv")
+        .unwrap();
+        assert_eq!(server.await.unwrap(), [1, 1, 2, 3, 4]);
+        recv_task.abort();
     }
 }

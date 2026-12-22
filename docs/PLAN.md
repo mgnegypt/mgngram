@@ -74,6 +74,12 @@
   الصالحة بدل تحويلها بصمت.
 - المكالمات والموسيقى داخل نطاق mgngram نفسه بقرار محمود، وتتحدد
   مرحلتها صراحة في الخطة قبل التنفيذ، مش ضمنيًا.
+- ربط العميل اتدمج (PR5 عند 838757b): config وload_session وconnect
+  بـinitConnection ومضخة updates بحفظ الحالة قبل التسليم at-most-once.
+- شريحة catch-up/reconnection بـPRs صغيرة متتابعة: أولها getDifference
+  وgetChannelDifference الحي وكاش peers من الحاويات (fetch_peers) مع
+  recover_gaps، بعدها إعادة الاتصال بـbackoff وsession stop، بعدها
+  إبطال كاش الرتب على أحداث chat member وتعويضه عند الاستدراك.
 - الإثبات الحي لسه متوقف على سماح other_tcp وبعده بيانات حساب.
 
 ## المرحلة 5: الـ types والـ parser

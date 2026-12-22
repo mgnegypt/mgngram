@@ -11,7 +11,7 @@ use mgngram_tl::generated::types::{
     ClientDHInnerData, PQInnerData, ResPQ, ServerDHInnerData, ServerDHParams,
     SetClientDHParamsAnswer,
 };
-use mgngram_tl::{TlDeserialize, TlSerialize};
+use mgngram_tl::{Reader, TlDeserialize, TlSerialize};
 
 use crate::connection::proxy::Proxy;
 use crate::connection::transport::{TcpTransport, TransportKind};
@@ -54,6 +54,15 @@ pub async fn create_auth_key(
         }
     }
     Err(last_error.expect("at least one attempt"))
+}
+
+/// Parses `server_DH_inner_data` from the decrypted DH answer. The answer
+/// is padded with random bytes to a multiple of 16 after the object, as in
+/// Kurigram, so trailing padding is expected and ignored here; the SHA1
+/// check over the re-serialized object still authenticates the content.
+fn parse_server_dh_inner_data(bytes: &[u8]) -> io::Result<ServerDHInnerData> {
+    let mut reader = Reader::new(bytes);
+    ServerDHInnerData::deserialize(&mut reader).map_err(|_| invalid("bad server_DH_inner_data"))
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -213,8 +222,7 @@ async fn create_once(
         dh_prime,
         g_a,
         server_time,
-    } = ServerDHInnerData::from_bytes(&answer_with_hash[20..])
-        .map_err(|_| invalid("bad server_DH_inner_data"))?;
+    } = parse_server_dh_inner_data(&answer_with_hash[20..])?;
     if inner_nonce != nonce || inner_server_nonce != server_nonce {
         return Err(invalid("server_DH_inner_data nonce mismatch"));
     }
@@ -323,4 +331,27 @@ async fn create_once(
         server_salt: i64::from_le_bytes(salt_bytes),
         time_offset,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_dh_inner_data_tolerates_answer_padding() {
+        let inner = ServerDHInnerData::ServerDHInnerData {
+            nonce: [1u8; 16],
+            server_nonce: [2u8; 16],
+            g: 3,
+            dh_prime: vec![7u8; 256],
+            g_a: vec![9u8; 256],
+            server_time: 1_700_000_000,
+        };
+        let mut bytes = inner.to_bytes();
+        // The decrypted DH answer pads the object to a multiple of 16.
+        let padding = (16 - (20 + bytes.len()) % 16) % 16;
+        bytes.extend(std::iter::repeat_n(0xABu8, padding.max(1)));
+        let parsed = parse_server_dh_inner_data(&bytes).expect("padded inner data parses");
+        assert_eq!(parsed, inner);
+    }
 }
