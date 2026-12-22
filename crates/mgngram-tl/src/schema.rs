@@ -194,6 +194,9 @@ fn parse_param(token: &str) -> Result<Param, &'static str> {
                 .rsplit_once('.')
                 .ok_or("flag condition missing bit")?;
             let bit: u8 = bit.parse().map_err(|_| "flag bit is not a number")?;
+            if bit >= 32 {
+                return Err("flag bit does not fit in a 32-bit flag word");
+            }
             (Some(field.to_owned()), Some(bit), gated_ty)
         }
         None => (None, None, ty),

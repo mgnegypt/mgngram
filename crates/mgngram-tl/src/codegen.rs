@@ -290,6 +290,17 @@ fn generate_function(out: &mut String, function: &Constructor, indent: &str) {
         out,
         "{indent}    fn deserialize(reader: &mut Reader<'_>) -> Result<Self, Error> {{"
     );
+    let _ = writeln!(out, "{indent}        reader.enter()?;");
+    let _ = writeln!(out, "{indent}        let result = Self::deserialize_inner(reader);");
+    let _ = writeln!(out, "{indent}        reader.leave();");
+    let _ = writeln!(out, "{indent}        result");
+    let _ = writeln!(out, "{indent}    }}");
+    let _ = writeln!(out, "{indent}}}");
+    let _ = writeln!(out, "{indent}impl{bounds} {name}{generics} {{");
+    let _ = writeln!(
+        out,
+        "{indent}    fn deserialize_inner(reader: &mut Reader<'_>) -> Result<Self, Error> {{"
+    );
     let _ = writeln!(out, "{indent}        let id = reader.read_u32()?;");
     let _ = writeln!(out, "{indent}        if id != {:#010x} {{", function.id);
     let _ = writeln!(
@@ -451,14 +462,18 @@ fn read_value(ty: &str, depth: usize) -> String {
         format!(
             "{{ let id = reader.read_u32()?; if id != VECTOR_ID {{ return Err(Error::UnknownConstructor(id)); }} \
              let count = reader.read_u32()? as usize; let mut values = Vec::with_capacity(count.min(1024)); \
-             for _ in 0..count {{ let {item} = {}; values.push({item}); }} values }}",
+             for _ in 0..count {{ let before = reader.position(); let {item} = {}; \
+             if reader.position() == before {{ return Err(Error::NonAdvancingElement); }} \
+             values.push({item}); }} values }}",
             read_value(inner, depth + 1)
         )
     } else if let Some(inner) = strip_vector(ty, "vector") {
         let item = format!("item{depth}");
         format!(
             "{{ let count = reader.read_u32()? as usize; let mut values = Vec::with_capacity(count.min(1024)); \
-             for _ in 0..count {{ let {item} = {}; values.push({item}); }} values }}",
+             for _ in 0..count {{ let before = reader.position(); let {item} = {}; \
+             if reader.position() == before {{ return Err(Error::NonAdvancingElement); }} \
+             values.push({item}); }} values }}",
             read_value(inner, depth + 1)
         )
     } else if ty == "bytes" {
@@ -710,12 +725,11 @@ fn inner_type(ty: &str) -> String {
 
 fn response_type(result: &str) -> String {
     if let Some(inner) = strip_vector(result, "Vector").or_else(|| strip_vector(result, "vector")) {
-        format!(
-            "Vec<{}>",
-            inner_type(inner)
-                .trim_start_matches("Box<")
-                .trim_end_matches('>')
-        )
+        if is_enum_type(inner) {
+            format!("Vec<{}>", enum_path(inner))
+        } else {
+            format!("Vec<{}>", inner_type(inner))
+        }
     } else if result == "bytes" {
         "Vec<u8>".to_owned()
     } else if is_enum_type(result) {

@@ -13,8 +13,8 @@ pub mod ser;
 
 pub use schema::{Constructor, Param, ParseError, Schema};
 pub use ser::{
-    BOOL_FALSE_ID, BOOL_TRUE_ID, Error, RawObject, Reader, TlDeserialize, TlFunction, TlSerialize,
-    VECTOR_ID,
+    BOOL_FALSE_ID, BOOL_TRUE_ID, Error, MAX_DEPTH, RawObject, Reader, TlDeserialize, TlFunction,
+    TlSerialize, VECTOR_ID,
 };
 
 /// Every TL type and function generated from the vendored schemas.

@@ -73,7 +73,11 @@ impl TlDeserialize for FutureSalts {
         let count = reader.read_u32()? as usize;
         let mut salts = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
+            let before = reader.position();
             salts.push(FutureSalt::deserialize(reader)?);
+            if reader.position() == before {
+                return Err(Error::NonAdvancingElement);
+            }
         }
         Ok(Self {
             req_msg_id,
@@ -158,7 +162,11 @@ impl TlDeserialize for MsgContainer {
         let count = reader.read_u32()? as usize;
         let mut messages = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
+            let before = reader.position();
             messages.push(Message::deserialize(reader)?);
+            if reader.position() == before {
+                return Err(Error::NonAdvancingElement);
+            }
         }
         Ok(Self { messages })
     }
