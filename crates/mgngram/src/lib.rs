@@ -11,7 +11,12 @@
 
 pub mod connection;
 pub mod crypto;
+pub mod dispatcher;
+pub mod filters;
+pub mod handlers;
 pub mod session;
+pub mod storage;
+pub mod updates;
 
 pub use mgngram_tl as tl;
 

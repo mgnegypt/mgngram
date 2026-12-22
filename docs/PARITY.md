@@ -12,7 +12,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 ## Core modules
 
 - [ ] `client`
-- [ ] `dispatcher`
+- [x] `dispatcher`
 - [ ] `connection`
 - [ ] `connection.transport.tcp`
 - [ ] `connection.proxy`
@@ -24,7 +24,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `session.auth`
 - [ ] `session.session`
 - [ ] `session.internals`
-- [ ] `storage`
+- [x] `storage`
 - [ ] `parser.html`
 - [ ] `parser.markdown`
 - [ ] `parser.parser`
@@ -1130,6 +1130,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 
 ## Handlers (33)
 
+Kinds, classification, chat-member and ephemeral extraction, and dispatcher
+semantics are implemented and tested, but callbacks are synchronous with no
+client/context and the phase-5 types do not exist yet, so no handler item is
+checked until its full behavior is implemented and tested.
+
 - [ ] `business_connection_handler`
 - [ ] `business_message_handler`
 - [ ] `callback_query_handler`
@@ -1165,6 +1170,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `widget_query_handler`
 
 ## Filters (77)
+
+The named filters exist and the previously unmatchable ones (media spoiler,
+chat shared, supergroup/channel creation, video chat ended, gift offers,
+real regex) now match real behavior, but not every filter has a behavior
+test yet, so no filter item is checked until it does.
 
 - [ ] `create()`
 - [ ] `all`

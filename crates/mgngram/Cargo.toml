@@ -14,7 +14,9 @@ sha2 = "0.11"
 num-bigint = "0.5"
 getrandom = "0.4"
 flate2 = "1.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1.55", features = ["net", "io-util", "time", "rt", "macros", "sync"] }
+regex = "1.13.2"
 
 [lints]
 workspace = true
