@@ -13,10 +13,14 @@ pub mod client;
 pub mod connection;
 pub mod crypto;
 pub mod dispatcher;
+pub mod enums;
+pub mod errors;
 pub mod filters;
 pub mod handlers;
+pub mod parser;
 pub mod session;
 pub mod storage;
+pub mod types;
 pub mod updates;
 
 pub use mgngram_tl as tl;
