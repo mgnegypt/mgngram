@@ -3,7 +3,7 @@
 // difference fetch, mirroring Kurigram's session update handling.
 
 use mgngram_tl::TlDeserialize;
-use mgngram_tl::generated::types::{Update, Updates};
+use mgngram_tl::generated::types::{Chat, Update, Updates, User};
 
 use crate::storage::UpdateState;
 
@@ -36,6 +36,10 @@ pub struct UnpackedUpdates {
     pub date: Option<i32>,
     /// True for `updatesTooLong`: the client must fetch a full difference.
     pub too_long: bool,
+    /// Container users, for the peers cache (Kurigram's `fetch_peers`).
+    pub users: Vec<User>,
+    /// Container chats, for the peers cache.
+    pub chats: Vec<Chat>,
 }
 
 fn channel_of(update: &Update) -> i64 {
@@ -409,26 +413,35 @@ pub fn unpack(body: &[u8]) -> Result<UnpackedUpdates, mgngram_tl::Error> {
             ..UnpackedUpdates::default()
         },
         Updates::Updates {
-            updates, date, seq, ..
+            updates,
+            users,
+            chats,
+            date,
+            seq,
         } => UnpackedUpdates {
             updates: updates.into_iter().map(|update| wrap(*update)).collect(),
             seq: Some(seq),
             seq_start: Some(seq),
             date: Some(date),
             too_long: false,
+            users: users.into_iter().map(|user| *user).collect(),
+            chats: chats.into_iter().map(|chat| *chat).collect(),
         },
         Updates::UpdatesCombined {
             updates,
+            users,
+            chats,
             date,
             seq_start,
             seq,
-            ..
         } => UnpackedUpdates {
             updates: updates.into_iter().map(|update| wrap(*update)).collect(),
             seq: Some(seq),
             seq_start: Some(seq_start),
             date: Some(date),
             too_long: false,
+            users: users.into_iter().map(|user| *user).collect(),
+            chats: chats.into_iter().map(|chat| *chat).collect(),
         },
         short @ (Updates::UpdateShortMessage { .. }
         | Updates::UpdateShortChatMessage { .. }

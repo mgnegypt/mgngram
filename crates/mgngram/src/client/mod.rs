@@ -4,19 +4,19 @@
 // `initConnection`/`invokeWithLayer`, and pumps session updates through
 // per-stream gap tracking into the dispatcher, persisting update states.
 //
-// Boundaries of this slice, by the agreed file split (only this module and
-// the `lib.rs` export): container `users`/`chats` peer caching
-// (Kurigram's `fetch_peers`) needs `updates::unpack` to expose them, and a
-// session stop needs a `Session` stop API; both land in a later slice.
-// The live `getDifference` fetcher is the catch-up slice: here the
-// injectable `DifferenceFetcher` seam, gap hold-back, bounded rounds and
-// retry order are wired and tested offline, and without a fetcher a gap
-// is reported with the update held back, never dispatched out of order
-// or dropped silently. Reconnection with backoff needs a session stop
-// API and lands with that slice.
+// Catch-up slice (first of the agreed sequential PRs): container
+// `users`/`chats` peer caching (Kurigram's `fetch_peers`) and the live
+// `getDifference`/`getChannelDifference` fetcher over the session, with
+// the injectable `DifferenceFetcher` seam kept for offline tests. A gap
+// is never dispatched out of order or dropped silently: without a
+// fetcher it is reported with the update held back. Reconnection with
+// backoff and a session stop API are the next PR; rank-cache
+// invalidation on chat-member events the one after. Live proof is still
+// blocked on direct-network permission plus account credentials, so
+// nothing live is claimed from these offline tests.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use tokio::sync::{Mutex, mpsc};
 
@@ -24,14 +24,19 @@ use mgngram_tl::TlFunction;
 use mgngram_tl::generated::functions::{
     InitConnection, InvokeWithLayer, help, updates as updates_fn,
 };
-use mgngram_tl::generated::types::{auth as auth_types, updates as updates_types};
+use mgngram_tl::generated::types::{
+    ChannelMessagesFilter, Chat, InputChannel, Update as TlUpdate, User, auth as auth_types,
+    updates as updates_types,
+};
 
 use crate::connection::proxy::Proxy;
 use crate::dispatcher::Dispatcher;
 use crate::handlers::{Handler, HandlerKind};
 use crate::session::auth::{AuthKey, create_auth_key};
 use crate::session::{Session, SessionError};
-use crate::storage::{SessionData, Storage, StorageError, UpdateState, ZERO_CHANNEL_ID};
+use crate::storage::{
+    PeerRecord, SessionData, Storage, StorageError, UpdateState, ZERO_CHANNEL_ID,
+};
 use crate::updates::{GapCheck, IncomingUpdate, StreamState, unpack};
 
 /// How often the storage saver flushes while initialized, mirroring
@@ -143,6 +148,9 @@ pub enum ClientError {
     ConnectionState(&'static str),
     /// An updates body did not parse.
     MalformedUpdates(String),
+    /// A channel difference needs the channel's access hash, which the
+    /// peers cache does not hold; named, never invented.
+    PeerNotCached(i64),
     /// The server answered an authorization this client cannot record
     /// (for example sign-up required where a signed-in user was expected).
     UnexpectedAuthorization(&'static str),
@@ -161,6 +169,9 @@ impl std::fmt::Display for ClientError {
             }
             ClientError::ConnectionState(what) => write!(f, "{what}"),
             ClientError::MalformedUpdates(what) => write!(f, "malformed updates body: {what}"),
+            ClientError::PeerNotCached(id) => {
+                write!(f, "peer {id} is not in the peers cache")
+            }
             ClientError::UnexpectedAuthorization(what) => {
                 write!(f, "unexpected authorization: {what}")
             }
@@ -232,12 +243,37 @@ pub enum DifferenceRequest {
     TooLong,
 }
 
-/// Fetches difference containers for a gap. Returns raw `Updates`
-/// container bodies in delivery order; the client processes them through
-/// the same gap tracking before retrying the held update. The live
-/// implementation over `getDifference` lands with the catch-up slice.
+/// One batch a difference fetch produced, in delivery order.
+#[derive(Debug, Clone)]
+pub enum DifferenceBatch {
+    /// A raw `Updates` container body, processed through the same gap
+    /// tracking as a live container.
+    Container(Vec<u8>),
+    /// A difference answer: the server's confirmed stream state plus the
+    /// updates it carries. The state is persisted before the updates
+    /// dispatch (the same at-most-once order as live containers), and
+    /// the updates are not gap-checked again: the difference itself is
+    /// the server's answer for exactly the confirmed position, as
+    /// Kurigram's `recover_gaps` enqueues them. Fields the answer does
+    /// not carry stay `None` and keep the stored values.
+    Advance {
+        /// Confirmed state after this batch (stream id plus fields).
+        state: UpdateState,
+        /// Updates to dispatch, in server order.
+        updates: Vec<TlUpdate>,
+        /// Container users for the peers cache.
+        users: Vec<User>,
+        /// Container chats for the peers cache.
+        chats: Vec<Chat>,
+    },
+}
+
+/// Fetches difference batches for a gap. The client processes them in
+/// order before retrying the held update. The live implementation over
+/// `getDifference`/`getChannelDifference` is installed on connect;
+/// tests inject recorded batches through this seam.
 pub trait DifferenceFetcher: Send + Sync {
-    /// Fetches the containers that close `request`'s gap.
+    /// Fetches the batches that close `request`'s gap.
     ///
     /// # Errors
     /// Returns the fetch failure; the gap stays reported, not hidden.
@@ -246,14 +282,23 @@ pub trait DifferenceFetcher: Send + Sync {
 
 /// The boxed future a [`DifferenceFetcher`] returns.
 pub type FetchFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<Vec<Vec<u8>>, ClientError>> + Send + 'a>,
+    Box<dyn std::future::Future<Output = Result<Vec<DifferenceBatch>, ClientError>> + Send + 'a>,
 >;
 
-/// Work waiting on a difference fetch: a whole container (seq gap or
-/// too-long) or one held update (pts/qts gap).
+/// Most difference slices one fetch follows before returning what it has
+/// and letting the client's bounded rounds re-request from the advanced
+/// state. Declared bound: catch-up never loops forever.
+pub const MAX_DIFFERENCE_SLICES: usize = 100;
+
+/// Work waiting on a difference fetch: a whole container (seq gap), one
+/// held update (pts/qts gap), or a fetched batch.
+/// Outcome of one pending item, plus what a fetch could unblock.
+type PendingOutcome = (UpdatesOutcome, Vec<Pending>, Vec<DifferenceRequest>);
+
 enum Pending {
     Body(Vec<u8>),
     Update(IncomingUpdate),
+    Batch(DifferenceBatch),
 }
 
 /// Connection phase, mirroring Kurigram's `is_connected`/`is_initialized`
@@ -546,6 +591,16 @@ impl<S: Storage + Send + 'static> Client<S> {
         session.start_ping_worker();
 
         *self.inner.session.lock().await = Some(session);
+        {
+            // The live difference fetcher, unless the caller installed
+            // their own seam before connecting.
+            let mut fetcher = self.inner.difference_fetcher.lock().await;
+            if fetcher.is_none() {
+                *fetcher = Some(Arc::new(LiveDifferenceFetcher {
+                    inner: Arc::downgrade(&self.inner),
+                }));
+            }
+        }
         self.spawn_updates_pump(updates_rx).await;
         self.inner
             .dispatcher
@@ -639,6 +694,11 @@ impl<S: Storage + Send + 'static> Client<S> {
             .lock()
             .await
             .dispatch_lifecycle(HandlerKind::Start);
+        if !self.inner.config.skip_updates && !self.inner.config.no_updates {
+            // Kurigram's dispatcher start recovers gaps after the start
+            // handler, when offline updates are not skipped.
+            self.recover_gaps(None).await?;
+        }
         Ok(())
     }
 
@@ -700,14 +760,11 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok(session.invoke(query).await?)
     }
 
-    /// Installs the difference fetcher used to close gaps. Without one, a
-    /// gap is reported in the outcome and the update held back; with one,
-    /// the client requests the difference, processes the returned
-    /// containers in order, then retries the held update, for at most
-    /// [`MAX_DIFFERENCE_ROUNDS`] rounds per container. The live
-    /// `getDifference` implementation lands with the catch-up slice; this
-    /// seam is its declared boundary, and tests inject recorded
-    /// containers through it.
+    /// Installs the difference fetcher used to close gaps, replacing the
+    /// live one installed on connect. The client requests the
+    /// difference, processes the returned batches in order, then retries
+    /// the held update, for at most [`MAX_DIFFERENCE_ROUNDS`] rounds per
+    /// container. Tests inject recorded batches through this seam.
     pub async fn set_difference_fetcher(&self, fetcher: Arc<dyn DifferenceFetcher>) {
         *self.inner.difference_fetcher.lock().await = Some(fetcher);
     }
@@ -754,17 +811,19 @@ impl<S: Storage + Send + 'static> Client<S> {
                     total.gaps = outcome.gaps;
                 }
             }
-            if held.is_empty() || requests.is_empty() {
+            if requests.is_empty() {
                 return Ok(total);
             }
+            // A request with nothing held is the too-long signal: the
+            // difference itself is the work, so it still fetches.
             let fetcher = self.inner.difference_fetcher.lock().await.clone();
             let Some(fetcher) = fetcher else {
                 return Ok(total);
             };
             let mut next: Vec<Pending> = Vec::new();
             for request in requests {
-                for container in fetcher.fetch(request).await? {
-                    next.push(Pending::Body(container));
+                for batch in fetcher.fetch(request).await? {
+                    next.push(Pending::Batch(batch));
                 }
             }
             // Difference first, then the held updates in their order.
@@ -775,63 +834,69 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok(total)
     }
 
-    /// One pass over a container or a held update, without fetching.
-    /// Returns the outcome plus what a difference fetch could unblock.
-    async fn process_pending(
-        &self,
-        pending: Pending,
-    ) -> Result<(UpdatesOutcome, Vec<Pending>, Vec<DifferenceRequest>), ClientError> {
-        let (updates, seq_start, seq, date, too_long, whole_body) = match pending {
+    /// One pass over a container, a held update or a fetched batch,
+    /// without fetching. Returns the outcome plus what a difference
+    /// fetch could unblock.
+    async fn process_pending(&self, pending: Pending) -> Result<PendingOutcome, ClientError> {
+        if let Pending::Batch(batch) = pending {
+            return self.process_batch(batch).await;
+        }
+        let (unpacked, whole_body) = match pending {
             Pending::Body(body) => {
                 let unpacked = unpack(&body)
                     .map_err(|error| ClientError::MalformedUpdates(error.to_string()))?;
-                (
-                    unpacked.updates,
-                    unpacked.seq_start,
-                    unpacked.seq,
-                    unpacked.date,
-                    unpacked.too_long,
-                    Some(body),
-                )
+                (unpacked, Some(body))
             }
-            Pending::Update(incoming) => (vec![incoming], None, None, None, false, None),
+            Pending::Update(incoming) => (
+                crate::updates::UnpackedUpdates {
+                    updates: vec![incoming],
+                    ..crate::updates::UnpackedUpdates::default()
+                },
+                None,
+            ),
+            Pending::Batch(_) => unreachable!("batch handled above"),
         };
+        let crate::updates::UnpackedUpdates {
+            updates,
+            seq,
+            seq_start,
+            date,
+            too_long,
+            users,
+            chats,
+        } = unpacked;
         let mut outcome = UpdatesOutcome {
             too_long,
             ..UpdatesOutcome::default()
         };
         if too_long {
-            let held = whole_body.map(Pending::Body).into_iter().collect();
-            return Ok((outcome, held, vec![DifferenceRequest::TooLong]));
+            // The too-long body is only the signal: the difference
+            // replaces it, so it is not retried after the fetch.
+            return Ok((outcome, Vec::new(), vec![DifferenceRequest::TooLong]));
         }
-
         let mut streams = self.inner.streams.lock().await;
         let mut storage = self.inner.storage.lock().await;
         let mut dispatcher = self.inner.dispatcher.lock().await;
+        // Kurigram caches container peers before dispatching.
+        cache_peers(&mut *storage, &mut dispatcher, &users, &chats)?;
 
-        // The container seq gates the whole batch on the common stream.
-        // It is only kept when the batch applies cleanly: a gapped batch
-        // must not advance seq past updates that were held back, or their
-        // redelivery after catch-up would drop as a duplicate.
+        // Container seq gates the batch; kept only when it applies
+        // cleanly, so held updates are not dropped on redelivery.
         let saved_seq_date = {
             let stream = load_stream(&mut streams, &*storage, 0)?;
             (stream.state.seq, stream.state.date)
         };
-        if let (Some(seq_start), Some(seq)) = (seq_start, seq) {
-            let stream = load_stream(&mut streams, &*storage, 0)?;
-            match stream.apply_seq_range(seq_start, seq, date) {
-                GapCheck::Applied => {}
-                GapCheck::Duplicate => {
-                    outcome.duplicates += updates.len();
-                    return Ok((outcome, Vec::new(), Vec::new()));
-                }
-                GapCheck::Gap { have, got } => {
-                    outcome.gaps.push((0, have, got));
-                    let held = whole_body.map(Pending::Body).into_iter().collect();
-                    let request = difference_request(0, &stream.state);
-                    return Ok((outcome, held, vec![request]));
-                }
-            }
+        if let Some(early) = seq_gate(
+            &mut streams,
+            &*storage,
+            seq_start,
+            seq,
+            date,
+            updates.len(),
+            whole_body,
+            &mut outcome,
+        )? {
+            return Ok(early);
         }
 
         let mut held: Vec<Pending> = Vec::new();
@@ -843,11 +908,9 @@ impl<S: Storage + Send + 'static> Client<S> {
             let before = stream.state;
             match stream.apply(&incoming) {
                 GapCheck::Applied => {
-                    // Persist before dispatch: the confirmed state is
-                    // written first, exactly Kurigram's order, so a
-                    // crash cannot deliver this update to a handler
-                    // twice. A failed write rolls the stream back and
-                    // nothing is dispatched.
+                    // Persist before dispatch (Kurigram's order): a
+                    // crash cannot deliver twice; a failed write rolls
+                    // back and nothing is dispatched.
                     let state = stream.state;
                     if let Err(error) = storage.set_update_states(&[state]) {
                         stream.state = before;
@@ -871,24 +934,122 @@ impl<S: Storage + Send + 'static> Client<S> {
                 }
             }
         }
-        if !outcome.gaps.is_empty()
-            && let Some(stream) = streams.get_mut(&0)
-        {
-            stream.state.seq = saved_seq_date.0;
-            stream.state.date = saved_seq_date.1;
-            if common_touched {
-                // The seq rollback must reach storage too, or a restart
-                // would resume past the held updates.
-                let state = stream.state;
-                storage.set_update_states(&[state])?;
-            }
-        } else if seq.is_some() && !common_touched {
-            // Seq/date advanced with no common update to carry them.
-            let stream = load_stream(&mut streams, &*storage, 0)?;
-            let state = stream.state;
-            storage.set_update_states(&[state])?;
-        }
+        finalize_seq(
+            &mut streams,
+            &mut *storage,
+            &outcome,
+            saved_seq_date,
+            seq.is_some(),
+            common_touched,
+        )?;
         Ok((outcome, held, requests))
+    }
+
+    /// One fetched difference batch: peers cached, confirmed state
+    /// persisted, then updates dispatched, in that order.
+    async fn process_batch(&self, batch: DifferenceBatch) -> Result<PendingOutcome, ClientError> {
+        let mut outcome = UpdatesOutcome::default();
+        match batch {
+            DifferenceBatch::Container(body) => {
+                Box::pin(self.process_pending(Pending::Body(body))).await
+            }
+            DifferenceBatch::Advance {
+                state,
+                updates,
+                users,
+                chats,
+            } => {
+                let mut streams = self.inner.streams.lock().await;
+                let mut storage = self.inner.storage.lock().await;
+                let mut dispatcher = self.inner.dispatcher.lock().await;
+                cache_peers(&mut *storage, &mut dispatcher, &users, &chats)?;
+                let stream = load_stream(&mut streams, &*storage, state.id)?;
+                let before = stream.state;
+                let merged = UpdateState {
+                    id: state.id,
+                    pts: state.pts.or(before.pts),
+                    qts: state.qts.or(before.qts),
+                    date: state.date.or(before.date),
+                    seq: state.seq.or(before.seq),
+                };
+                stream.state = merged;
+                if let Err(error) = storage.set_update_states(&[merged]) {
+                    stream.state = before;
+                    return Err(ClientError::Storage(error));
+                }
+                if !self.inner.config.no_updates {
+                    for update in updates {
+                        dispatch_isolated(&mut dispatcher, update, &mut outcome);
+                    }
+                }
+                Ok((outcome, Vec::new(), Vec::new()))
+            }
+        }
+    }
+
+    /// Caches peers exactly like Kurigram's `fetch_peers`: `min` peers
+    /// are skipped and reported, usernames lowercased, peer types named
+    /// as Kurigram names them. Also fills the filter context facts the
+    /// container itself proves (bots, forums, direct chats, supergroups,
+    /// chats the account administers). Returns whether any peer was
+    /// `min`.
+    ///
+    /// # Errors
+    /// The storage error.
+    pub async fn fetch_peers(&self, users: &[User], chats: &[Chat]) -> Result<bool, ClientError> {
+        let mut storage = self.inner.storage.lock().await;
+        let mut dispatcher = self.inner.dispatcher.lock().await;
+        cache_peers(&mut *storage, &mut dispatcher, users, chats)
+    }
+
+    /// Recovers missed updates for the stored streams, mirroring
+    /// Kurigram's `recover_gaps`: every stored state (or only `ids`)
+    /// fetches its difference in order. Streams without pts are skipped,
+    /// as Kurigram skips secret chats. Runs automatically in
+    /// [`Client::start`] when `skip_updates` is off.
+    ///
+    /// # Errors
+    /// The storage or fetcher error; a failed stream stops recovery
+    /// instead of silently skipping its gap.
+    pub async fn recover_gaps(&self, ids: Option<&[i64]>) -> Result<UpdatesOutcome, ClientError> {
+        let states = self.inner.storage.lock().await.get_update_states(ids)?;
+        let fetcher = match self.inner.difference_fetcher.lock().await.clone() {
+            Some(fetcher) => fetcher,
+            None => Arc::new(LiveDifferenceFetcher {
+                inner: Arc::downgrade(&self.inner),
+            }) as Arc<dyn DifferenceFetcher>,
+        };
+        let mut total = UpdatesOutcome::default();
+        for state in states {
+            let Some(pts) = state.pts else {
+                continue;
+            };
+            let request = if state.id == 0 {
+                DifferenceRequest::Common {
+                    pts,
+                    // Kurigram's recover_gaps passes qts 0 here.
+                    qts: 0,
+                    date: state.date.unwrap_or(0),
+                }
+            } else if state.id < ZERO_CHANNEL_ID {
+                DifferenceRequest::Channel {
+                    channel_id: ZERO_CHANNEL_ID - state.id,
+                    pts,
+                }
+            } else {
+                continue;
+            };
+            for batch in fetcher.fetch(request).await? {
+                let (outcome, _held, _requests) =
+                    self.process_pending(Pending::Batch(batch)).await?;
+                total.handlers_ran += outcome.handlers_ran;
+                total.duplicates += outcome.duplicates;
+                total.handler_panics += outcome.handler_panics;
+                total.too_long |= outcome.too_long;
+                total.gaps.extend(outcome.gaps);
+            }
+        }
+        Ok(total)
     }
 
     /// Terminates an initialized client, mirroring Kurigram's
@@ -1006,6 +1167,675 @@ fn difference_request(channel_id: i64, state: &UpdateState) -> DifferenceRequest
     }
 }
 
+/// Caches container peers into storage and the filter context, mirroring
+/// Kurigram's `fetch_peers`. Returns whether any peer was `min` (skipped,
+/// because its access hash is not trustworthy for resolving).
+fn cache_peers<S: Storage>(
+    storage: &mut S,
+    dispatcher: &mut Dispatcher,
+    users: &[User],
+    chats: &[Chat],
+) -> Result<bool, ClientError> {
+    let mut is_min = false;
+    let mut records: Vec<PeerRecord> = Vec::new();
+    for user in users {
+        let (record, min) = user_peer_record(dispatcher, user);
+        is_min |= min;
+        records.extend(record);
+    }
+    for chat in chats {
+        let (record, min) = chat_peer_record(dispatcher, chat);
+        is_min |= min;
+        records.extend(record);
+    }
+    if !records.is_empty() {
+        storage.update_peers(&records)?;
+    }
+    Ok(is_min)
+}
+
+/// One user as a cache record, plus whether it was `min` and skipped.
+fn user_peer_record(dispatcher: &mut Dispatcher, user: &User) -> (Option<PeerRecord>, bool) {
+    let User::User {
+        min,
+        bot,
+        id,
+        access_hash,
+        username,
+        phone,
+        usernames,
+        ..
+    } = user
+    else {
+        return (None, false);
+    };
+    if *min {
+        return (None, true);
+    }
+    if *bot {
+        dispatcher.context.bot_ids.insert(*id);
+    }
+    (
+        Some(PeerRecord {
+            id: *id,
+            // A missing access hash is stored as 0, the cache's
+            // "unknown" value; resolving such a peer fails by name
+            // instead of inventing a hash.
+            access_hash: access_hash.unwrap_or(0),
+            peer_type: if *bot { "bot" } else { "user" }.to_owned(),
+            phone_number: phone.clone(),
+            usernames: peer_usernames(username.as_deref(), usernames.as_deref()),
+        }),
+        false,
+    )
+}
+
+/// One chat as a cache record, plus whether it was `min` and skipped.
+fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRecord>, bool) {
+    let record = match chat {
+        Chat::ChatEmpty { .. } => None,
+        Chat::Chat {
+            creator,
+            left,
+            id,
+            admin_rights,
+            ..
+        } => {
+            note_admin(dispatcher, -*id, *creator || admin_rights.is_some(), *left);
+            Some(group_record(-*id))
+        }
+        Chat::ChatForbidden { id, .. } => Some(group_record(-*id)),
+        Chat::Channel { .. } => return channel_peer_record(dispatcher, chat),
+        Chat::ChannelForbidden {
+            broadcast,
+            id,
+            access_hash,
+            ..
+        } => Some(PeerRecord {
+            id: ZERO_CHANNEL_ID - id,
+            access_hash: *access_hash,
+            peer_type: if *broadcast { "channel" } else { "supergroup" }.to_owned(),
+            phone_number: None,
+            usernames: Vec::new(),
+        }),
+        Chat::Community {
+            creator,
+            left,
+            min,
+            id,
+            access_hash,
+            admin_rights,
+            ..
+        } => {
+            if *min {
+                return (None, true);
+            }
+            let peer_id = ZERO_CHANNEL_ID - id;
+            note_admin(
+                dispatcher,
+                peer_id,
+                *creator || admin_rights.is_some(),
+                *left,
+            );
+            Some(PeerRecord {
+                id: peer_id,
+                access_hash: access_hash.unwrap_or(0),
+                peer_type: "community".to_owned(),
+                phone_number: None,
+                usernames: Vec::new(),
+            })
+        }
+        Chat::CommunityForbidden {
+            id, access_hash, ..
+        } => Some(PeerRecord {
+            id: ZERO_CHANNEL_ID - id,
+            access_hash: access_hash.unwrap_or(0),
+            peer_type: "community".to_owned(),
+            phone_number: None,
+            usernames: Vec::new(),
+        }),
+    };
+    (record, false)
+}
+
+/// One channel as a cache record, plus whether it was `min` and skipped.
+fn channel_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRecord>, bool) {
+    let Chat::Channel {
+        creator,
+        left,
+        broadcast,
+        megagroup,
+        min,
+        forum,
+        monoforum,
+        id,
+        access_hash,
+        username,
+        usernames,
+        admin_rights,
+        ..
+    } = chat
+    else {
+        return (None, false);
+    };
+    if *min {
+        return (None, true);
+    }
+    let peer_id = ZERO_CHANNEL_ID - id;
+    // Kurigram's order: direct, channel, forum, supergroup.
+    let peer_type = if *monoforum {
+        "direct"
+    } else if *broadcast {
+        "channel"
+    } else if *forum {
+        "forum"
+    } else {
+        "supergroup"
+    };
+    if *monoforum {
+        dispatcher.context.direct_chat_ids.insert(peer_id);
+    }
+    if *forum {
+        dispatcher.context.forum_chat_ids.insert(peer_id);
+    }
+    if *megagroup {
+        dispatcher.context.supergroup_chat_ids.insert(peer_id);
+    }
+    note_admin(
+        dispatcher,
+        peer_id,
+        *creator || admin_rights.is_some(),
+        *left,
+    );
+    (
+        Some(PeerRecord {
+            id: peer_id,
+            access_hash: access_hash.unwrap_or(0),
+            peer_type: peer_type.to_owned(),
+            phone_number: None,
+            usernames: peer_usernames(username.as_deref(), usernames.as_deref()),
+        }),
+        false,
+    )
+}
+
+fn group_record(id: i64) -> PeerRecord {
+    PeerRecord {
+        id,
+        access_hash: 0,
+        peer_type: "group".to_owned(),
+        phone_number: None,
+        usernames: Vec::new(),
+    }
+}
+
+/// Records or clears "the account administers this chat" from what the
+/// container itself proves: creator flag or admin rights, unless left.
+fn note_admin(dispatcher: &mut Dispatcher, chat_id: i64, administers: bool, left: bool) {
+    if administers && !left {
+        dispatcher.context.admin_chat_ids.insert(chat_id);
+    } else if left {
+        dispatcher.context.admin_chat_ids.remove(&chat_id);
+    }
+}
+
+/// Lowercased usernames, Kurigram's rule: the single username when set,
+/// else the usernames list.
+fn peer_usernames(
+    username: Option<&str>,
+    usernames: Option<&[Box<mgngram_tl::generated::types::Username>]>,
+) -> Vec<String> {
+    if let Some(username) = username {
+        return vec![username.to_lowercase()];
+    }
+    usernames
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| match &**entry {
+            mgngram_tl::generated::types::Username::Username { username, .. } => {
+                username.to_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// What one common-difference answer means: batches to process and the
+/// next request position when the answer is a slice or too-long.
+struct DifferenceStep {
+    batches: Vec<DifferenceBatch>,
+    next: Option<(i32, i32, i32)>,
+}
+
+/// Converts an `updates.Difference` answer, mirroring Kurigram's
+/// `recover_gaps` handling of each constructor. Pure, so the conversion
+/// is tested offline with built answers; the live fetch only invokes.
+fn common_difference_step(
+    diff: updates_types::Difference,
+    request: (i32, i32, i32),
+) -> DifferenceStep {
+    let (request_pts, _request_qts, request_date) = request;
+    match diff {
+        updates_types::Difference::DifferenceEmpty { date, seq } => DifferenceStep {
+            batches: vec![DifferenceBatch::Advance {
+                state: UpdateState {
+                    id: 0,
+                    pts: None,
+                    qts: None,
+                    date: Some(date),
+                    seq: Some(seq),
+                },
+                updates: Vec::new(),
+                users: Vec::new(),
+                chats: Vec::new(),
+            }],
+            next: None,
+        },
+        updates_types::Difference::DifferenceTooLong { pts } => DifferenceStep {
+            batches: vec![DifferenceBatch::Advance {
+                state: UpdateState {
+                    id: 0,
+                    pts: Some(pts),
+                    ..UpdateState::default()
+                },
+                updates: Vec::new(),
+                users: Vec::new(),
+                chats: Vec::new(),
+            }],
+            // Kurigram adopts the new pts and fetches again from it.
+            next: Some((pts, 0, request_date)),
+        },
+        updates_types::Difference::Difference {
+            new_messages,
+            other_updates,
+            chats,
+            users,
+            state,
+            ..
+        } => {
+            let state = *state;
+            let updates_types::State::State {
+                pts,
+                qts,
+                date,
+                seq,
+                ..
+            } = state;
+            DifferenceStep {
+                batches: vec![difference_batch(
+                    UpdateState {
+                        id: 0,
+                        pts: Some(pts),
+                        qts: Some(qts),
+                        date: Some(date),
+                        seq: Some(seq),
+                    },
+                    new_messages,
+                    other_updates,
+                    users,
+                    chats,
+                    false,
+                )],
+                next: None,
+            }
+        }
+        updates_types::Difference::DifferenceSlice {
+            new_messages,
+            other_updates,
+            chats,
+            users,
+            intermediate_state,
+            ..
+        } => {
+            let updates_types::State::State {
+                pts,
+                qts,
+                date,
+                seq,
+                ..
+            } = *intermediate_state;
+            DifferenceStep {
+                batches: vec![difference_batch(
+                    UpdateState {
+                        id: 0,
+                        pts: Some(pts),
+                        qts: Some(qts),
+                        date: Some(date),
+                        seq: Some(seq),
+                    },
+                    new_messages,
+                    other_updates,
+                    users,
+                    chats,
+                    false,
+                )],
+                // No progress: Kurigram breaks instead of looping.
+                next: (pts != request_pts).then_some((pts, qts, date)),
+            }
+        }
+    }
+}
+
+/// What one channel-difference answer means.
+struct ChannelDifferenceStep {
+    batches: Vec<DifferenceBatch>,
+    next_pts: Option<i32>,
+}
+
+/// Converts an `updates.ChannelDifference` answer for `channel_id`.
+fn channel_difference_step(
+    diff: updates_types::ChannelDifference,
+    channel_id: i64,
+) -> Result<ChannelDifferenceStep, ClientError> {
+    let id = stream_id(channel_id);
+    match diff {
+        updates_types::ChannelDifference::ChannelDifferenceEmpty { pts, .. } => {
+            Ok(ChannelDifferenceStep {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id,
+                        pts: Some(pts),
+                        ..UpdateState::default()
+                    },
+                    updates: Vec::new(),
+                    users: Vec::new(),
+                    chats: Vec::new(),
+                }],
+                next_pts: None,
+            })
+        }
+        updates_types::ChannelDifference::ChannelDifferenceTooLong {
+            dialog,
+            messages,
+            chats,
+            users,
+            ..
+        } => {
+            let pts = match *dialog {
+                mgngram_tl::generated::types::Dialog::Dialog { pts, .. } => pts,
+                mgngram_tl::generated::types::Dialog::DialogFolder { .. }
+                | mgngram_tl::generated::types::Dialog::DialogCommunity { .. } => None,
+            }
+            .ok_or(ClientError::MalformedUpdates(
+                "channel difference too long without dialog pts".to_owned(),
+            ))?;
+            Ok(ChannelDifferenceStep {
+                batches: vec![difference_batch(
+                    UpdateState {
+                        id,
+                        pts: Some(pts),
+                        ..UpdateState::default()
+                    },
+                    messages,
+                    Vec::new(),
+                    users,
+                    chats,
+                    true,
+                )],
+                // Kurigram adopts the dialog pts and fetches again.
+                next_pts: Some(pts),
+            })
+        }
+        updates_types::ChannelDifference::ChannelDifference {
+            r#final,
+            pts,
+            new_messages,
+            other_updates,
+            chats,
+            users,
+            ..
+        } => Ok(ChannelDifferenceStep {
+            batches: vec![difference_batch(
+                UpdateState {
+                    id,
+                    pts: Some(pts),
+                    ..UpdateState::default()
+                },
+                new_messages,
+                other_updates,
+                users,
+                chats,
+                true,
+            )],
+            next_pts: (!r#final).then_some(pts),
+        }),
+    }
+}
+
+/// Builds one Advance batch: new messages first, then other updates, in
+/// Kurigram's `recover_gaps` order. Messages are wrapped as new-message
+/// updates carrying the batch's confirmed pts with a zero count, so no
+/// counter is invented per message.
+#[allow(clippy::vec_box)] // The generated TL types box vector elements.
+fn difference_batch(
+    state: UpdateState,
+    new_messages: Vec<Box<mgngram_tl::generated::types::Message>>,
+    other_updates: Vec<Box<TlUpdate>>,
+    users: Vec<Box<User>>,
+    chats: Vec<Box<Chat>>,
+    channel: bool,
+) -> DifferenceBatch {
+    let pts = state.pts.unwrap_or(0);
+    let mut updates: Vec<TlUpdate> = new_messages
+        .into_iter()
+        .map(|message| {
+            if channel {
+                TlUpdate::UpdateNewChannelMessage {
+                    message,
+                    pts,
+                    pts_count: 0,
+                }
+            } else {
+                TlUpdate::UpdateNewMessage {
+                    message,
+                    pts,
+                    pts_count: 0,
+                }
+            }
+        })
+        .collect();
+    updates.extend(other_updates.into_iter().map(|update| *update));
+    DifferenceBatch::Advance {
+        state,
+        updates,
+        users: users.into_iter().map(|user| *user).collect(),
+        chats: chats.into_iter().map(|chat| *chat).collect(),
+    }
+}
+
+/// The live difference fetcher over the client's session, mirroring
+/// Kurigram's `recover_gaps` invokes. Holds the client weakly so the
+/// installed fetcher never keeps a dropped client alive.
+struct LiveDifferenceFetcher<S: Storage> {
+    inner: Weak<Inner<S>>,
+}
+
+impl<S: Storage + Send + 'static> LiveDifferenceFetcher<S> {
+    fn client(&self) -> Result<Client<S>, ClientError> {
+        self.inner
+            .upgrade()
+            .map(|inner| Client { inner })
+            .ok_or(ClientError::ConnectionState("Client has been dropped"))
+    }
+
+    async fn fetch_common(
+        &self,
+        mut pts: i32,
+        mut qts: i32,
+        mut date: i32,
+    ) -> Result<Vec<DifferenceBatch>, ClientError> {
+        let client = self.client()?;
+        let mut batches = Vec::new();
+        let mut timestamp_retries = 0;
+        for _slice in 0..MAX_DIFFERENCE_SLICES {
+            let diff = client
+                .invoke(&updates_fn::GetDifference {
+                    pts,
+                    pts_limit: None,
+                    pts_total_limit: None,
+                    date,
+                    qts,
+                    qts_limit: None,
+                })
+                .await;
+            let diff = match diff {
+                Ok(diff) => diff,
+                Err(ClientError::Session(SessionError::Rpc { message, .. }))
+                    if is_persistent_timestamp(&message) && timestamp_retries < 3 =>
+                {
+                    // Kurigram retries the same position; bounded here.
+                    timestamp_retries += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let step = common_difference_step(diff, (pts, qts, date));
+            batches.extend(step.batches);
+            match step.next {
+                Some((p, q, d)) => {
+                    pts = p;
+                    qts = q;
+                    date = d;
+                }
+                None => return Ok(batches),
+            }
+        }
+        Ok(batches)
+    }
+
+    async fn fetch_channel(
+        &self,
+        channel_id: i64,
+        mut pts: i32,
+    ) -> Result<Vec<DifferenceBatch>, ClientError> {
+        let client = self.client()?;
+        let peer_id = ZERO_CHANNEL_ID - channel_id;
+        let access_hash = {
+            let storage = client.inner.storage.lock().await;
+            storage
+                .get_peer_by_id(peer_id)?
+                .map(|record| record.access_hash)
+                .filter(|hash| *hash != 0)
+                .ok_or(ClientError::PeerNotCached(peer_id))?
+        };
+        let mut batches = Vec::new();
+        let mut timestamp_retries = 0;
+        for _slice in 0..MAX_DIFFERENCE_SLICES {
+            let diff = client
+                .invoke(&updates_fn::GetChannelDifference {
+                    force: false,
+                    channel: Box::new(InputChannel::InputChannel {
+                        channel_id,
+                        access_hash,
+                    }),
+                    filter: Box::new(ChannelMessagesFilter::ChannelMessagesFilterEmpty),
+                    pts,
+                    // Kurigram's recover_gaps limit.
+                    limit: 10000,
+                })
+                .await;
+            let diff = match diff {
+                Ok(diff) => diff,
+                Err(ClientError::Session(SessionError::Rpc { message, .. }))
+                    if is_channel_gone(&message) =>
+                {
+                    // Kurigram deletes the stream state for a channel
+                    // the account can no longer read, so later updates
+                    // start a fresh stream instead of gapping forever.
+                    let id = stream_id(channel_id);
+                    client.inner.streams.lock().await.remove(&id);
+                    client
+                        .inner
+                        .storage
+                        .lock()
+                        .await
+                        .delete_update_states(&[id])?;
+                    return Ok(batches);
+                }
+                Err(ClientError::Session(SessionError::Rpc { message, .. }))
+                    if is_persistent_timestamp(&message) && timestamp_retries < 3 =>
+                {
+                    timestamp_retries += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let step = channel_difference_step(diff, channel_id)?;
+            batches.extend(step.batches);
+            match step.next_pts {
+                Some(next_pts) => pts = next_pts,
+                None => return Ok(batches),
+            }
+        }
+        Ok(batches)
+    }
+
+    async fn fetch_too_long(&self) -> Result<Vec<DifferenceBatch>, ClientError> {
+        let client = self.client()?;
+        let stored = client
+            .inner
+            .storage
+            .lock()
+            .await
+            .get_update_states(Some(&[0]))?;
+        if let Some((pts, qts, date)) = stored.into_iter().next().and_then(|state| {
+            state
+                .pts
+                .map(|pts| (pts, state.qts.unwrap_or(0), state.date.unwrap_or(0)))
+        }) {
+            self.fetch_common(pts, qts, date).await
+        } else {
+            // No confirmed position to diff from: seed it from
+            // getState, exactly what start does, and report the
+            // state as confirmed with nothing to dispatch.
+            let state = client.invoke(&updates_fn::GetState {}).await?;
+            let updates_types::State::State {
+                pts,
+                qts,
+                date,
+                seq,
+                ..
+            } = state;
+            Ok(vec![DifferenceBatch::Advance {
+                state: UpdateState {
+                    id: 0,
+                    pts: Some(pts),
+                    qts: Some(qts),
+                    date: Some(date),
+                    seq: Some(seq),
+                },
+                updates: Vec::new(),
+                users: Vec::new(),
+                chats: Vec::new(),
+            }])
+        }
+    }
+}
+
+impl<S: Storage + Send + 'static> DifferenceFetcher for LiveDifferenceFetcher<S> {
+    fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_> {
+        Box::pin(async move {
+            match request {
+                DifferenceRequest::Common { pts, qts, date } => {
+                    self.fetch_common(pts, qts, date).await
+                }
+                DifferenceRequest::Channel { channel_id, pts } => {
+                    self.fetch_channel(channel_id, pts).await
+                }
+                DifferenceRequest::TooLong => self.fetch_too_long().await,
+            }
+        })
+    }
+}
+
+fn is_persistent_timestamp(message: &str) -> bool {
+    message.starts_with("PERSISTENT_TIMESTAMP_OUTDATED")
+        || message.starts_with("PERSISTENT_TIMESTAMP_INVALID")
+}
+
+fn is_channel_gone(message: &str) -> bool {
+    message.starts_with("CHANNEL_PRIVATE") || message.starts_with("CHANNEL_INVALID")
+}
+
 /// Dispatches one update with handler-panic isolation: a panicking
 /// callback is caught, counted, and routed to error handlers; it stops
 /// only the remaining groups of this update, never the client.
@@ -1023,6 +1853,68 @@ fn dispatch_isolated(
             dispatcher.dispatch_error(&crate::handlers::Event::Lifecycle);
         }
     }
+}
+
+/// The container seq gate: `Some` early outcome when the batch is a
+/// duplicate or gaps on seq, `None` when it may proceed.
+#[allow(clippy::too_many_arguments)]
+fn seq_gate<S: Storage>(
+    streams: &mut HashMap<i64, StreamState>,
+    storage: &S,
+    seq_start: Option<i32>,
+    seq: Option<i32>,
+    date: Option<i32>,
+    update_count: usize,
+    whole_body: Option<Vec<u8>>,
+    outcome: &mut UpdatesOutcome,
+) -> Result<Option<PendingOutcome>, ClientError> {
+    let (Some(seq_start), Some(seq)) = (seq_start, seq) else {
+        return Ok(None);
+    };
+    let stream = load_stream(streams, storage, 0)?;
+    match stream.apply_seq_range(seq_start, seq, date) {
+        GapCheck::Applied => Ok(None),
+        GapCheck::Duplicate => {
+            outcome.duplicates += update_count;
+            Ok(Some((std::mem::take(outcome), Vec::new(), Vec::new())))
+        }
+        GapCheck::Gap { have, got } => {
+            outcome.gaps.push((0, have, got));
+            let held = whole_body.map(Pending::Body).into_iter().collect();
+            let request = difference_request(0, &stream.state);
+            Ok(Some((std::mem::take(outcome), held, vec![request])))
+        }
+    }
+}
+
+/// Keeps or rolls back the container seq after a batch: a gapped batch
+/// must not advance seq past held updates, in memory or in storage.
+fn finalize_seq<S: Storage>(
+    streams: &mut HashMap<i64, StreamState>,
+    storage: &mut S,
+    outcome: &UpdatesOutcome,
+    saved_seq_date: (Option<i32>, Option<i32>),
+    had_seq: bool,
+    common_touched: bool,
+) -> Result<(), ClientError> {
+    if !outcome.gaps.is_empty()
+        && let Some(stream) = streams.get_mut(&0)
+    {
+        stream.state.seq = saved_seq_date.0;
+        stream.state.date = saved_seq_date.1;
+        if common_touched {
+            // The seq rollback must reach storage too, or a restart
+            // would resume past the held updates.
+            let state = stream.state;
+            storage.set_update_states(&[state])?;
+        }
+    } else if had_seq && !common_touched {
+        // Seq/date advanced with no common update to carry them.
+        let stream = load_stream(streams, &*storage, 0)?;
+        let state = stream.state;
+        storage.set_update_states(&[state])?;
+    }
+    Ok(())
 }
 
 /// Loads a stream's persisted state on first use, so gap tracking resumes
@@ -1389,15 +2281,15 @@ mod tests {
     }
 
     struct RecordedFetcher {
-        containers: Vec<Vec<u8>>,
+        batches: Vec<DifferenceBatch>,
         requests: Arc<StdMutex<Vec<DifferenceRequest>>>,
     }
 
     impl DifferenceFetcher for RecordedFetcher {
         fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_> {
             self.requests.lock().unwrap().push(request);
-            let containers = self.containers.clone();
-            Box::pin(async move { Ok(containers) })
+            let batches = self.batches.clone();
+            Box::pin(async move { Ok(batches) })
         }
     }
 
@@ -1425,10 +2317,10 @@ mod tests {
         let requests = Arc::new(StdMutex::new(Vec::new()));
         client
             .set_difference_fetcher(Arc::new(RecordedFetcher {
-                containers: vec![
-                    short_container(102, "second"),
-                    short_container(103, "third"),
-                    short_container(104, "fourth"),
+                batches: vec![
+                    DifferenceBatch::Container(short_container(102, "second")),
+                    DifferenceBatch::Container(short_container(103, "third")),
+                    DifferenceBatch::Container(short_container(104, "fourth")),
                 ],
                 requests: Arc::clone(&requests),
             }))
@@ -1567,5 +2459,507 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(log.lock().unwrap().as_slice(), ["state", "handler"]);
+    }
+    fn tl_user(id: i64, bot: bool, min: bool, username: Option<&str>) -> User {
+        User::User {
+            self_: false,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id,
+            access_hash: Some(id * 10),
+            first_name: Some("Name".to_owned()),
+            last_name: None,
+            username: username.map(str::to_owned),
+            phone: Some("201000000000".to_owned()),
+            photo: None,
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            emoji_status: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        }
+    }
+
+    fn tl_channel(id: i64, broadcast: bool, forum: bool, min: bool) -> Chat {
+        Chat::Channel {
+            creator: true,
+            left: false,
+            broadcast,
+            verified: false,
+            megagroup: !broadcast,
+            restricted: false,
+            signatures: false,
+            min,
+            scam: false,
+            has_link: false,
+            has_geo: false,
+            slowmode_enabled: false,
+            call_active: false,
+            call_not_empty: false,
+            fake: false,
+            gigagroup: false,
+            noforwards: false,
+            join_to_send: false,
+            join_request: false,
+            forum,
+            stories_hidden: false,
+            stories_hidden_min: false,
+            stories_unavailable: false,
+            signature_profiles: false,
+            autotranslation: false,
+            broadcast_messages_allowed: false,
+            monoforum: false,
+            forum_tabs: false,
+            in_news: false,
+            forum_sidebar: false,
+            id,
+            access_hash: Some(id * 100),
+            title: "Chat".to_owned(),
+            username: Some("SomeChat".to_owned()),
+            photo: Box::new(mgngram_tl::generated::types::ChatPhoto::ChatPhotoEmpty),
+            date: 1_700_000_000,
+            restriction_reason: None,
+            admin_rights: None,
+            banned_rights: None,
+            default_banned_rights: None,
+            participants_count: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            emoji_status: None,
+            level: None,
+            subscription_until_date: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_monoforum_id: None,
+            linked_community_id: None,
+            pinned_msg_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_peers_caches_like_kurigram_and_skips_min() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let is_min = client
+            .fetch_peers(
+                &[
+                    tl_user(7, false, false, Some("Alice")),
+                    tl_user(8, true, false, Some("helper_bot")),
+                    tl_user(9, false, true, Some("min_user")),
+                ],
+                &[
+                    tl_channel(55, false, true, false),
+                    tl_channel(56, true, false, true),
+                    Chat::ChatForbidden {
+                        id: 77,
+                        title: "Group".to_owned(),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(is_min);
+        let storage = client.inner.storage.lock().await;
+        let alice = storage.get_peer_by_username("alice").unwrap().unwrap();
+        assert_eq!(alice.id, 7);
+        assert_eq!(alice.access_hash, 70);
+        assert_eq!(alice.peer_type, "user");
+        assert_eq!(alice.phone_number.as_deref(), Some("201000000000"));
+        assert_eq!(storage.get_peer_by_id(8).unwrap().unwrap().peer_type, "bot");
+        // Min peers are not cached: their hashes are not trustworthy.
+        assert!(storage.get_peer_by_id(9).unwrap().is_none());
+        let forum = storage
+            .get_peer_by_id(ZERO_CHANNEL_ID - 55)
+            .unwrap()
+            .unwrap();
+        assert_eq!(forum.peer_type, "forum");
+        assert_eq!(forum.access_hash, 5500);
+        assert!(
+            storage
+                .get_peer_by_id(ZERO_CHANNEL_ID - 56)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            storage.get_peer_by_id(-77).unwrap().unwrap().peer_type,
+            "group"
+        );
+        drop(storage);
+        let dispatcher = client.inner.dispatcher.lock().await;
+        assert!(dispatcher.context.bot_ids.contains(&8));
+        assert!(
+            dispatcher
+                .context
+                .forum_chat_ids
+                .contains(&(ZERO_CHANNEL_ID - 55))
+        );
+        assert!(
+            dispatcher
+                .context
+                .supergroup_chat_ids
+                .contains(&(ZERO_CHANNEL_ID - 55))
+        );
+        assert!(
+            dispatcher
+                .context
+                .admin_chat_ids
+                .contains(&(ZERO_CHANNEL_ID - 55))
+        );
+    }
+
+    #[tokio::test]
+    async fn container_peers_are_cached_before_dispatch() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let container = Updates::Updates {
+            updates: vec![],
+            users: vec![Box::new(tl_user(7, false, false, Some("Alice")))],
+            chats: vec![Box::new(tl_channel(55, true, false, false))],
+            date: 1_700_000_000,
+            seq: 1,
+        };
+        let mut body = Vec::new();
+        container.serialize(&mut body);
+        client.process_updates_body(&body).await.unwrap();
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage.get_peer_by_username("alice").unwrap().unwrap().id,
+            7
+        );
+        assert_eq!(
+            storage
+                .get_peer_by_id(ZERO_CHANNEL_ID - 55)
+                .unwrap()
+                .unwrap()
+                .peer_type,
+            "channel"
+        );
+    }
+
+    fn tl_message(id: i32, text: &str) -> Box<TlMessage> {
+        Box::new(TlMessage::Message {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            post: false,
+            from_scheduled: false,
+            legacy: false,
+            edit_hide: false,
+            pinned: false,
+            noforwards: false,
+            invert_media: false,
+            offline: false,
+            video_processing_pending: false,
+            paid_suggested_post_stars: false,
+            paid_suggested_post_ton: false,
+            id,
+            from_id: Some(Box::new(Peer::PeerUser { user_id: 7 })),
+            from_boosts_applied: None,
+            from_rank: None,
+            peer_id: Box::new(Peer::PeerUser { user_id: 7 }),
+            saved_peer_id: None,
+            fwd_from: None,
+            via_bot_id: None,
+            via_business_bot_id: None,
+            guestchat_via_from: None,
+            reply_to: None,
+            date: 1_700_000_000,
+            message: text.to_owned(),
+            media: None,
+            reply_markup: None,
+            entities: None,
+            views: None,
+            forwards: None,
+            replies: None,
+            edit_date: None,
+            post_author: None,
+            grouped_id: None,
+            reactions: None,
+            restriction_reason: None,
+            ttl_period: None,
+            quick_reply_shortcut_id: None,
+            effect: None,
+            factcheck: None,
+            report_delivery_until_date: None,
+            paid_message_stars: None,
+            suggested_post: None,
+            schedule_repeat_period: None,
+            summary_from_language: None,
+            rich_message: None,
+        })
+    }
+
+    #[test]
+    fn common_difference_conversion_matches_kurigram() {
+        let empty = common_difference_step(
+            updates_types::Difference::DifferenceEmpty { date: 10, seq: 3 },
+            (101, 0, 9),
+        );
+        assert!(empty.next.is_none());
+        let too_long = common_difference_step(
+            updates_types::Difference::DifferenceTooLong { pts: 500 },
+            (101, 0, 9),
+        );
+        assert_eq!(too_long.next, Some((500, 0, 9)));
+        let slice = common_difference_step(
+            updates_types::Difference::DifferenceSlice {
+                topics: None,
+                new_messages: vec![tl_message(1, "a")],
+                new_encrypted_messages: vec![],
+                other_updates: vec![],
+                chats: vec![],
+                users: vec![],
+                intermediate_state: Box::new(updates_types::State::State {
+                    pts: 104,
+                    qts: 2,
+                    date: 11,
+                    seq: 4,
+                    unread_count: 0,
+                }),
+            },
+            (101, 0, 9),
+        );
+        assert_eq!(slice.next, Some((104, 2, 11)));
+        // A slice that does not advance ends the loop, as Kurigram breaks.
+        let stuck = common_difference_step(
+            updates_types::Difference::DifferenceSlice {
+                topics: None,
+                new_messages: vec![],
+                new_encrypted_messages: vec![],
+                other_updates: vec![],
+                chats: vec![],
+                users: vec![],
+                intermediate_state: Box::new(updates_types::State::State {
+                    pts: 101,
+                    qts: 0,
+                    date: 9,
+                    seq: 1,
+                    unread_count: 0,
+                }),
+            },
+            (101, 0, 9),
+        );
+        assert!(stuck.next.is_none());
+    }
+
+    #[test]
+    fn channel_difference_conversion_matches_kurigram() {
+        let step = channel_difference_step(
+            updates_types::ChannelDifference::ChannelDifference {
+                r#final: false,
+                pts: 20,
+                timeout: None,
+                topics: None,
+                new_messages: vec![tl_message(1, "a")],
+                other_updates: vec![],
+                chats: vec![],
+                users: vec![],
+            },
+            55,
+        )
+        .unwrap();
+        assert_eq!(step.next_pts, Some(20));
+        let step = channel_difference_step(
+            updates_types::ChannelDifference::ChannelDifferenceEmpty {
+                r#final: true,
+                pts: 21,
+                timeout: None,
+            },
+            55,
+        )
+        .unwrap();
+        assert!(step.next_pts.is_none());
+    }
+
+    #[tokio::test]
+    async fn advance_batch_closes_gap_and_held_update_dispatches_after() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        client
+            .process_updates_body(&message_container(101, 1, "first"))
+            .await
+            .unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(104),
+                        qts: Some(0),
+                        date: Some(1_700_000_000),
+                        seq: Some(1),
+                    },
+                    updates: vec![
+                        TlUpdate::UpdateNewMessage {
+                            message: tl_message(102, "second"),
+                            pts: 104,
+                            pts_count: 0,
+                        },
+                        TlUpdate::UpdateNewMessage {
+                            message: tl_message(103, "third"),
+                            pts: 104,
+                            pts_count: 0,
+                        },
+                    ],
+                    users: vec![tl_user(7, false, false, Some("Alice"))],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let outcome = client
+            .process_updates_body(&message_container(105, 2, "fifth"))
+            .await
+            .unwrap();
+        assert!(outcome.gaps.is_empty(), "gaps: {:?}", outcome.gaps);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["first", "second", "third", "fifth"]
+        );
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage.get_update_states(Some(&[0])).unwrap()[0].pts,
+            Some(105)
+        );
+        assert_eq!(
+            storage.get_peer_by_username("alice").unwrap().unwrap().id,
+            7
+        );
+    }
+
+    #[tokio::test]
+    async fn too_long_fetches_difference_without_retrying_the_signal() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let mut body = Vec::new();
+        Updates::UpdatesTooLong.serialize(&mut body);
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        assert!(outcome.too_long);
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::TooLong]
+        );
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage.get_update_states(Some(&[0])).unwrap()[0].pts,
+            Some(200)
+        );
+    }
+
+    #[tokio::test]
+    async fn recover_gaps_fetches_each_stored_stream() {
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[
+                UpdateState {
+                    id: 0,
+                    pts: Some(101),
+                    qts: Some(0),
+                    date: Some(1_700_000_000),
+                    seq: Some(1),
+                },
+                UpdateState {
+                    id: ZERO_CHANNEL_ID - 55,
+                    pts: Some(10),
+                    ..UpdateState::default()
+                },
+                // No pts: skipped, as Kurigram skips secret chats.
+                UpdateState {
+                    id: -2_000_000_000_001,
+                    ..UpdateState::default()
+                },
+            ])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        client.recover_gaps(None).await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.contains(&DifferenceRequest::Common {
+            pts: 101,
+            qts: 0,
+            date: 1_700_000_000,
+        }));
+        assert!(requests.contains(&DifferenceRequest::Channel {
+            channel_id: 55,
+            pts: 10,
+        }));
     }
 }
