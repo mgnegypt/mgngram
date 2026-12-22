@@ -228,8 +228,10 @@ pub enum FileIdError {
     UnknownUniqueEncoder { value: i32 },
     /// A field the layout requires was not set.
     MissingField(&'static str),
-    /// A version outside the signed-byte range Kurigram packs.
+    /// A version outside the byte range the trailing version bytes carry.
     VersionOutOfRange { major: i32, minor: i32 },
+    /// A TL bytes/string value longer than the 3-byte length can carry.
+    ValueTooLong,
     /// `thumbnail_size` is not exactly one character.
     InvalidThumbnailSize,
     /// The stored thumbnail size is not a valid character code.
@@ -268,6 +270,9 @@ impl fmt::Display for FileIdError {
                     f,
                     "file_id version {major}.{minor} out of signed-byte range"
                 )
+            }
+            Self::ValueTooLong => {
+                write!(f, "value longer than 0xffffff bytes cannot be encoded")
             }
             Self::InvalidThumbnailSize => {
                 write!(f, "thumbnail_size must be exactly one character")
@@ -423,12 +428,12 @@ impl FileId {
     /// A named [`FileIdError`] when a field the layout requires is absent
     /// or the version is out of range.
     pub fn encode_with(&self, major: i32, minor: i32) -> Result<String, FileIdError> {
-        if !(-128..=127).contains(&major) || !(-128..=127).contains(&minor) {
+        if !(-128..=255).contains(&major) || !(-128..=255).contains(&minor) {
             return Err(FileIdError::VersionOutOfRange { major, minor });
         }
         let mut buffer = Vec::new();
         let mut file_type = self.file_type as i32;
-        let has_url = self.url.as_deref().is_some_and(|url| !url.is_empty());
+        let has_url = self.url.is_some();
         if has_url {
             file_type |= WEB_LOCATION_FLAG;
         }
@@ -443,14 +448,14 @@ impl FileId {
             write_tl_bytes(
                 &mut buffer,
                 self.url.as_deref().unwrap_or_default().as_bytes(),
-            );
+            )?;
             buffer.extend_from_slice(&required(self.access_hash, "access_hash")?.to_le_bytes());
             buffer.extend_from_slice(&[minor.to_le_bytes()[0], major.to_le_bytes()[0]]);
             return Ok(b64_encode(&rle_encode(&buffer)));
         }
 
         if !self.file_reference.is_empty() {
-            write_tl_bytes(&mut buffer, &self.file_reference);
+            write_tl_bytes(&mut buffer, &self.file_reference)?;
         }
         buffer.extend_from_slice(&required(self.media_id, "media_id")?.to_le_bytes());
         buffer.extend_from_slice(&required(self.access_hash, "access_hash")?.to_le_bytes());
@@ -561,7 +566,7 @@ impl FileUniqueId {
                 write_tl_bytes(
                     &mut buffer,
                     required(self.url.as_deref(), "url")?.as_bytes(),
-                );
+                )?;
             }
             FileUniqueType::Photo => {
                 buffer.extend_from_slice(&required(self.volume_id, "volume_id")?.to_le_bytes());
@@ -783,7 +788,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn write_tl_bytes(buffer: &mut Vec<u8>, value: &[u8]) {
+fn write_tl_bytes(buffer: &mut Vec<u8>, value: &[u8]) -> Result<(), FileIdError> {
+    if value.len() > 0x00ff_ffff {
+        return Err(FileIdError::ValueTooLong);
+    }
     if value.len() <= 253 {
         buffer.push(u8::try_from(value.len()).unwrap_or(253));
         buffer.extend_from_slice(value);
@@ -794,6 +802,7 @@ fn write_tl_bytes(buffer: &mut Vec<u8>, value: &[u8]) {
         buffer.extend_from_slice(value);
         buffer.resize(buffer.len() + (4 - value.len() % 4) % 4, 0);
     }
+    Ok(())
 }
 
 /// Zero-value RLE encoding, Kurigram's `rle_encode`.
@@ -1195,11 +1204,11 @@ mod tests {
         let id = FileId::new(FileType::Document, 4);
         assert_eq!(id.encode(), Err(FileIdError::MissingField("media_id")));
         let mut id = document(FileType::Document);
-        id.major = 200;
+        id.major = 300;
         assert_eq!(
             id.encode(),
             Err(FileIdError::VersionOutOfRange {
-                major: 200,
+                major: 300,
                 minor: 30,
             })
         );
@@ -1224,6 +1233,28 @@ mod tests {
         }
         assert_eq!(b64_encode(b"\xfb\xff"), "-_8");
         assert_eq!(b64_decode("-_8").unwrap(), b"\xfb\xff");
+    }
+
+    #[test]
+    fn high_version_bytes_and_empty_web_url_roundtrip() {
+        let mut id = document(FileType::Document);
+        id.major = 255;
+        id.minor = 200;
+        let encoded = id.encode().unwrap();
+        assert_eq!(FileId::decode(&encoded).unwrap(), id);
+
+        let mut web = FileId::new(FileType::Document, 5);
+        web.url = Some(String::new());
+        web.access_hash = Some(777);
+        let encoded = web.encode().unwrap();
+        assert_eq!(FileId::decode(&encoded).unwrap(), web);
+    }
+
+    #[test]
+    fn oversized_tl_value_is_a_named_error() {
+        let mut id = document(FileType::Document);
+        id.file_reference = vec![9u8; 1 << 24];
+        assert_eq!(id.encode(), Err(FileIdError::ValueTooLong));
     }
 
     #[test]
