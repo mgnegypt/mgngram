@@ -7,9 +7,16 @@
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
 pub mod chat;
+pub mod media;
+pub mod message;
 pub mod user;
 
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use media::{
+    Animation, Audio, Document, File, MaskPosition, Photo, Sticker, StrippedThumbnail, Thumbnail,
+    Video, VideoNote, Voice,
+};
+pub use message::Message;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
 
 use crate::enums::MessageEntityType;

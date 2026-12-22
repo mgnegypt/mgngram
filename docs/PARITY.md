@@ -768,13 +768,13 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputVenueMessageContent`
 - [ ] `InputWidgetMessageContent`
 - [ ] `List`
-- [ ] `Animation`
+- [x] `Animation`
 - [ ] `AuctionBid`
 - [ ] `AuctionRound`
 - [ ] `AuctionState`
 - [ ] `AuctionStateActive`
 - [ ] `AuctionStateFinished`
-- [ ] `Audio`
+- [x] `Audio`
 - [ ] `AvailableEffect`
 - [ ] `BoostsStatus`
 - [ ] `BusinessMessage`
@@ -801,11 +801,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Dice`
 - [ ] `DirectMessagePriceChanged`
 - [ ] `DirectMessagesTopic`
-- [ ] `Document`
+- [x] `Document`
 - [ ] `EphemeralMessageParameters`
 - [ ] `ExternalReplyInfo`
 - [ ] `FactCheck`
-- [ ] `File`
+- [x] `File`
 - [ ] `FormattedText`
 - [ ] `ForumTopic`
 - [ ] `ForumTopicClosed`
@@ -842,7 +842,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `LivePhoto`
 - [ ] `Location`
 - [ ] `ManagedBotCreated`
-- [ ] `MaskPosition`
+- [x] `MaskPosition`
 - [ ] `MediaArea`
 - [ ] `Str`
 - [ ] `Message`
@@ -876,7 +876,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PaymentForm`
 - [ ] `PaymentOption`
 - [ ] `PaymentResult`
-- [ ] `Photo`
+- [x] `Photo`
 - [ ] `Poll`
 - [ ] `PollOption`
 - [ ] `PollOptionAdded`
@@ -948,11 +948,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `SavedCredentials`
 - [ ] `ScreenshotTaken`
 - [ ] `StarAmount`
-- [ ] `Sticker`
+- [x] `Sticker`
 - [ ] `StickerSet`
 - [ ] `Story`
 - [ ] `StoryView`
-- [ ] `StrippedThumbnail`
+- [x] `StrippedThumbnail`
 - [ ] `SuccessfulPayment`
 - [ ] `SuggestedPostApprovalFailed`
 - [ ] `SuggestedPostApproved`
@@ -965,7 +965,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `SuggestedPostPrice`
 - [ ] `SuggestedPostRefunded`
 - [ ] `TextQuote`
-- [ ] `Thumbnail`
+- [x] `Thumbnail`
 - [ ] `TonConnectRequest`
 - [ ] `TonConnectRequestState`
 - [ ] `TonConnectRequestStatePending`
@@ -988,9 +988,9 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `UpgradedGiftPurchaseOfferRejected`
 - [ ] `UpgradedGiftValueInfo`
 - [ ] `Venue`
-- [ ] `Video`
-- [ ] `VideoNote`
-- [ ] `Voice`
+- [x] `Video`
+- [x] `VideoNote`
+- [x] `Voice`
 - [ ] `WebAppData`
 - [ ] `WebPage`
 - [ ] `Widget`
