@@ -482,7 +482,8 @@ fn read_value(ty: &str, depth: usize) -> String {
     } else if ty == "bytes" {
         "read_bytes(reader)?".to_owned()
     } else if is_enum_type(ty) {
-        format!("Box::new(<{}>::deserialize(reader)?)", enum_path(ty))
+        // Through Box's TlDeserialize so Reader depth accounting applies.
+        format!("<Box<{}>>::deserialize(reader)?", enum_path(ty))
     } else {
         format!("<{}>::deserialize(reader)?", rust_type(ty))
     }
