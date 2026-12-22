@@ -127,6 +127,12 @@
   غائب يفضل None). اللي لسه بره ومعلن: Story وGiveaway وPaidMedia
   وChecklist وWidget وFormattedText وMessageContent لدفعات جاية،
   وبند Message في PARITY لسه غير معلم.
+- دفعة Giveaway وPaidMedia وChecklist: Giveaway وGiveawayWinners
+  وPaidMediaInfo وPaidMediaPreview وChecklist وChecklistTask بحقول
+  صريحة مربوطة في Message، والraw محفوظ كامل، ومن غير قيم مخترعة
+  (مراجع القنوات والفائزين ids صريحة لحد حل العميل). اللي لسه بره
+  ومعلن: Story لوحده في دفعة جاية، وWidget وFormattedText
+  وMessageContent، وبند Message في PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier، والإثبات الحي

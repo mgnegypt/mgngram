@@ -10,6 +10,7 @@ pub mod chat;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
+pub mod media_extra2;
 pub mod message;
 pub mod service;
 pub mod user;
@@ -29,6 +30,10 @@ pub use media::{
     Video, VideoNote, Voice,
 };
 pub use media_extra::{Contact, Dice, Game, Invoice, Location, Poll, PollOption, Venue, WebPage};
+pub use media_extra2::{
+    Checklist, ChecklistTask, Giveaway, GiveawayWinners, PaidMediaInfo, PaidMediaItem,
+    PaidMediaPreview,
+};
 pub use message::Message;
 pub use service::ServiceAction;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
