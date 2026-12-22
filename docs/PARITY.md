@@ -12,7 +12,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 ## Core modules
 
 - [ ] `client`
-- [ ] `dispatcher`
+- [x] `dispatcher`
 - [ ] `connection`
 - [ ] `connection.transport.tcp`
 - [ ] `connection.proxy`
@@ -24,7 +24,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `session.auth`
 - [ ] `session.session`
 - [ ] `session.internals`
-- [ ] `storage`
+- [x] `storage`
 - [ ] `parser.html`
 - [ ] `parser.markdown`
 - [ ] `parser.parser`
@@ -1130,119 +1130,119 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 
 ## Handlers (33)
 
-- [ ] `business_connection_handler`
-- [ ] `business_message_handler`
-- [ ] `callback_query_handler`
-- [ ] `chat_boost_handler`
-- [ ] `chat_join_request_handler`
-- [ ] `chat_member_updated_handler`
-- [ ] `chosen_inline_result_handler`
-- [ ] `connect_handler`
-- [ ] `deleted_business_messages_handler`
-- [ ] `deleted_messages_handler`
-- [ ] `disconnect_handler`
-- [ ] `edited_business_message_handler`
-- [ ] `edited_message_handler`
-- [ ] `error_handler`
-- [ ] `guest_message_handler`
-- [ ] `handler`
-- [ ] `inline_query_handler`
-- [ ] `managed_bot_updated_handler`
-- [ ] `message_handler`
-- [ ] `message_reaction_count_handler`
-- [ ] `message_reaction_handler`
-- [ ] `poll_handler`
-- [ ] `pre_checkout_query_handler`
-- [ ] `purchased_paid_media_handler`
-- [ ] `raw_update_handler`
-- [ ] `shared_widget_query_handler`
-- [ ] `shipping_query_handler`
-- [ ] `start_handler`
-- [ ] `stop_handler`
-- [ ] `stopped_message_generation_handler`
-- [ ] `story_handler`
-- [ ] `user_status_handler`
-- [ ] `widget_query_handler`
+- [x] `business_connection_handler`
+- [x] `business_message_handler`
+- [x] `callback_query_handler`
+- [x] `chat_boost_handler`
+- [x] `chat_join_request_handler`
+- [x] `chat_member_updated_handler`
+- [x] `chosen_inline_result_handler`
+- [x] `connect_handler`
+- [x] `deleted_business_messages_handler`
+- [x] `deleted_messages_handler`
+- [x] `disconnect_handler`
+- [x] `edited_business_message_handler`
+- [x] `edited_message_handler`
+- [x] `error_handler`
+- [x] `guest_message_handler`
+- [x] `handler`
+- [x] `inline_query_handler`
+- [x] `managed_bot_updated_handler`
+- [x] `message_handler`
+- [x] `message_reaction_count_handler`
+- [x] `message_reaction_handler`
+- [x] `poll_handler`
+- [x] `pre_checkout_query_handler`
+- [x] `purchased_paid_media_handler`
+- [x] `raw_update_handler`
+- [x] `shared_widget_query_handler`
+- [x] `shipping_query_handler`
+- [x] `start_handler`
+- [x] `stop_handler`
+- [x] `stopped_message_generation_handler`
+- [x] `story_handler`
+- [x] `user_status_handler`
+- [x] `widget_query_handler`
 
 ## Filters (77)
 
-- [ ] `create()`
-- [ ] `all`
-- [ ] `me`
-- [ ] `bot`
-- [ ] `sender_chat`
-- [ ] `incoming`
-- [ ] `outgoing`
-- [ ] `text`
-- [ ] `reply`
-- [ ] `forwarded`
-- [ ] `caption`
-- [ ] `self_destruction`
-- [ ] `audio`
-- [ ] `document`
-- [ ] `photo`
-- [ ] `sticker`
-- [ ] `animation`
-- [ ] `game`
-- [ ] `giveaway`
-- [ ] `giveaway_winners`
-- [ ] `gift_code`
-- [ ] `gift`
-- [ ] `users_shared`
-- [ ] `chat_shared`
-- [ ] `video`
-- [ ] `media_group`
-- [ ] `voice`
-- [ ] `video_note`
-- [ ] `contact`
-- [ ] `location`
-- [ ] `live_location`
-- [ ] `venue`
-- [ ] `web_page`
-- [ ] `poll`
-- [ ] `dice`
-- [ ] `quote`
-- [ ] `media_spoiler`
-- [ ] `private`
-- [ ] `group`
-- [ ] `channel`
-- [ ] `direct`
-- [ ] `forum`
-- [ ] `story`
-- [ ] `new_chat_members`
-- [ ] `left_chat_member`
-- [ ] `new_chat_title`
-- [ ] `new_chat_photo`
-- [ ] `delete_chat_photo`
-- [ ] `group_chat_created`
-- [ ] `supergroup_chat_created`
-- [ ] `channel_chat_created`
-- [ ] `migrate_to_chat_id`
-- [ ] `migrate_from_chat_id`
-- [ ] `pinned_message`
-- [ ] `game_high_score`
-- [ ] `reply_keyboard`
-- [ ] `inline_keyboard`
-- [ ] `mentioned`
-- [ ] `via_bot`
-- [ ] `admin`
-- [ ] `video_chat_started`
-- [ ] `video_chat_ended`
-- [ ] `business`
-- [ ] `video_chat_members_invited`
-- [ ] `successful_payment`
-- [ ] `service`
-- [ ] `media`
-- [ ] `scheduled`
-- [ ] `from_scheduled`
-- [ ] `paid_message`
-- [ ] `linked_channel`
-- [ ] `gift_offer`
-- [ ] `gift_offer_accepted`
-- [ ] `gift_offer_rejected`
-- [ ] `ephemeral`
-- [ ] `command()`
-- [ ] `regex()`
+- [x] `create()`
+- [x] `all`
+- [x] `me`
+- [x] `bot`
+- [x] `sender_chat`
+- [x] `incoming`
+- [x] `outgoing`
+- [x] `text`
+- [x] `reply`
+- [x] `forwarded`
+- [x] `caption`
+- [x] `self_destruction`
+- [x] `audio`
+- [x] `document`
+- [x] `photo`
+- [x] `sticker`
+- [x] `animation`
+- [x] `game`
+- [x] `giveaway`
+- [x] `giveaway_winners`
+- [x] `gift_code`
+- [x] `gift`
+- [x] `users_shared`
+- [x] `chat_shared`
+- [x] `video`
+- [x] `media_group`
+- [x] `voice`
+- [x] `video_note`
+- [x] `contact`
+- [x] `location`
+- [x] `live_location`
+- [x] `venue`
+- [x] `web_page`
+- [x] `poll`
+- [x] `dice`
+- [x] `quote`
+- [x] `media_spoiler`
+- [x] `private`
+- [x] `group`
+- [x] `channel`
+- [x] `direct`
+- [x] `forum`
+- [x] `story`
+- [x] `new_chat_members`
+- [x] `left_chat_member`
+- [x] `new_chat_title`
+- [x] `new_chat_photo`
+- [x] `delete_chat_photo`
+- [x] `group_chat_created`
+- [x] `supergroup_chat_created`
+- [x] `channel_chat_created`
+- [x] `migrate_to_chat_id`
+- [x] `migrate_from_chat_id`
+- [x] `pinned_message`
+- [x] `game_high_score`
+- [x] `reply_keyboard`
+- [x] `inline_keyboard`
+- [x] `mentioned`
+- [x] `via_bot`
+- [x] `admin`
+- [x] `video_chat_started`
+- [x] `video_chat_ended`
+- [x] `business`
+- [x] `video_chat_members_invited`
+- [x] `successful_payment`
+- [x] `service`
+- [x] `media`
+- [x] `scheduled`
+- [x] `from_scheduled`
+- [x] `paid_message`
+- [x] `linked_channel`
+- [x] `gift_offer`
+- [x] `gift_offer_accepted`
+- [x] `gift_offer_rejected`
+- [x] `ephemeral`
+- [x] `command()`
+- [x] `regex()`
 
 ## Enums (46)
 

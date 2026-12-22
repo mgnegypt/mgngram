@@ -49,11 +49,23 @@
   (other_tcp Deny) والسيرفر بيرد بـ reset. get_me وبعت رسالة محتاجين كمان
   بيانات حساب (api_id/api_hash وتوكن أو رقم).
 
-## المرحلة 4: التخزين والتحديثات
+## المرحلة 4: التخزين والتحديثات — اتبنت على فرع phase4-session-storage للمراجعة
 
-- session storage: ذاكرة وSQLite، وكاش الـ peers.
-- استقبال الـ updates ومعالجة الفجوات، والـ dispatcher بمجموعات handlers.
-- الـ 33 handler والـ 77 filter كلهم.
+- session storage: ذاكرة وSQLite بنفس schema وإصدار Kurigram (7)، وكاش
+  الـ peers باليوزرنيم ورقم التليفون، وsession string رايح جاي بتوافق
+  كامل مع صيغ Kurigram/Pyrogram الثلاثة، عشان جلسات المساعدين تشتغل.
+- استقبال الـ updates: فك حاويات Updates، وتتبع pts/qts/seq لكل stream،
+  وكشف الفجوات والتكرار قبل التوزيع.
+- الـ dispatcher بمجموعات handlers مرقمة: مجموعة تصاعدية، handler واحد
+  من كل مجموعة، وStopPropagation بيوقف الكل، وraw handlers بتشوف كل
+  update قبل التصنيف.
+- الـ 33 handler kind والـ 77 filter كلهم، بـ command وregex وتركيب
+  & و| و! زي Kurigram. فلاتر محتاجة بيانات الشات (admin/forum/direct/
+  linked_channel/bot) بتاخدها من FilterContext بيملاه الـ client، وفلتر
+  media_spoiler مستني علم الـ spoiler في types المرحلة 5.
+- المكالمات والموسيقى داخل نطاق mgngram نفسه بقرار محمود، وتتحدد
+  مرحلتها صراحة في الخطة قبل التنفيذ، مش ضمنيًا.
+- الإثبات الحي لسه متوقف على سماح other_tcp وبعده بيانات حساب.
 
 ## المرحلة 5: الـ types والـ parser
 

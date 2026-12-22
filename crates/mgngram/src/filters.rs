@@ -1,0 +1,646 @@
+// Filters, mirroring Kurigram's `pyrogram.filters` module: the 77 named
+// filters plus `create`, `command` and `regex`, composable with `&`, `|`
+// and `!` exactly like the Python operators.
+
+use std::collections::HashSet;
+use std::ops::{BitAnd, BitOr, Not};
+use std::sync::Arc;
+
+use crate::handlers::{Event, MediaKind, MessageView};
+use crate::storage::{PeerType, get_peer_type};
+
+/// Facts about the account and chats that some filters need and a raw
+/// message does not carry (who "me" is, which chats are forums, where the
+/// account is admin). The client fills this in as it learns them.
+#[derive(Debug, Clone, Default)]
+pub struct FilterContext {
+    /// The logged-in account's user id.
+    pub me_id: Option<i64>,
+    /// User ids known to be bots.
+    pub bot_ids: HashSet<i64>,
+    /// Chat ids known to be forums.
+    pub forum_chat_ids: HashSet<i64>,
+    /// Chat ids known to be direct-messages chats.
+    pub direct_chat_ids: HashSet<i64>,
+    /// Chat ids where the account is an administrator.
+    pub admin_chat_ids: HashSet<i64>,
+    /// Chat ids that are the linked discussion group of a channel.
+    pub linked_channel_chat_ids: HashSet<i64>,
+}
+
+type Predicate = Arc<dyn Fn(&FilterContext, &Event) -> bool + Send + Sync>;
+
+/// A composable filter predicate.
+#[derive(Clone)]
+pub struct Filter {
+    predicate: Predicate,
+}
+
+impl Filter {
+    /// Wraps a custom predicate, Kurigram's `filters.create`.
+    pub fn create(
+        predicate: impl Fn(&FilterContext, &Event) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            predicate: Arc::new(predicate),
+        }
+    }
+
+    /// Wraps a predicate over the message view; non-message events fail.
+    pub fn message(
+        predicate: impl Fn(&FilterContext, &MessageView) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::create(move |context, event| {
+            event.message().is_some_and(|view| predicate(context, view))
+        })
+    }
+
+    /// Runs the filter.
+    #[must_use]
+    pub fn check(&self, context: &FilterContext, event: &Event) -> bool {
+        (self.predicate)(context, event)
+    }
+}
+
+impl BitAnd for Filter {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self::create(move |context, event| {
+            self.check(context, event) && other.check(context, event)
+        })
+    }
+}
+
+impl BitOr for Filter {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self::create(move |context, event| {
+            self.check(context, event) || other.check(context, event)
+        })
+    }
+}
+
+impl Not for Filter {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self::create(move |context, event| !self.check(context, event))
+    }
+}
+
+fn media_filter(kind: MediaKind) -> Filter {
+    Filter::message(move |_, view| view.media == Some(kind))
+}
+
+fn service_filter(action: &'static str) -> Filter {
+    Filter::message(move |_, view| view.service_action == Some(action))
+}
+
+/// Matches everything.
+#[must_use]
+pub fn all() -> Filter {
+    Filter::create(|_, _| true)
+}
+
+/// Sent by the account itself.
+#[must_use]
+pub fn me() -> Filter {
+    Filter::message(|context, view| view.out || view.from_id == context.me_id)
+}
+
+/// Sent by a bot.
+#[must_use]
+pub fn bot() -> Filter {
+    Filter::message(|context, view| view.from_id.is_some_and(|id| context.bot_ids.contains(&id)))
+}
+
+/// Sent as a chat/channel.
+#[must_use]
+pub fn sender_chat() -> Filter {
+    Filter::message(|_, view| view.sender_chat_id.is_some())
+}
+
+/// Incoming message.
+#[must_use]
+pub fn incoming() -> Filter {
+    Filter::message(|_, view| !view.out)
+}
+
+/// Outgoing message.
+#[must_use]
+pub fn outgoing() -> Filter {
+    Filter::message(|_, view| view.out)
+}
+
+/// Has text and no media.
+#[must_use]
+pub fn text() -> Filter {
+    Filter::message(|_, view| !view.text.is_empty() && view.media.is_none())
+}
+
+/// Is a reply.
+#[must_use]
+pub fn reply() -> Filter {
+    Filter::message(|_, view| view.reply_to_id.is_some())
+}
+
+/// Forwarded.
+#[must_use]
+pub fn forwarded() -> Filter {
+    Filter::message(|_, view| view.forwarded)
+}
+
+/// Media with a caption.
+#[must_use]
+pub fn caption() -> Filter {
+    Filter::message(|_, view| view.media.is_some() && !view.text.is_empty())
+}
+
+/// Self-destructing media.
+#[must_use]
+pub fn self_destruction() -> Filter {
+    Filter::message(|_, view| view.ttl_period.is_some())
+}
+
+/// Audio file.
+#[must_use]
+pub fn audio() -> Filter {
+    media_filter(MediaKind::Audio)
+}
+
+/// Document.
+#[must_use]
+pub fn document() -> Filter {
+    media_filter(MediaKind::Document)
+}
+
+/// Photo.
+#[must_use]
+pub fn photo() -> Filter {
+    media_filter(MediaKind::Photo)
+}
+
+/// Sticker.
+#[must_use]
+pub fn sticker() -> Filter {
+    media_filter(MediaKind::Sticker)
+}
+
+/// Animation.
+#[must_use]
+pub fn animation() -> Filter {
+    media_filter(MediaKind::Animation)
+}
+
+/// Game.
+#[must_use]
+pub fn game() -> Filter {
+    media_filter(MediaKind::Game)
+}
+
+/// Giveaway.
+#[must_use]
+pub fn giveaway() -> Filter {
+    media_filter(MediaKind::Giveaway)
+}
+
+/// Giveaway winners.
+#[must_use]
+pub fn giveaway_winners() -> Filter {
+    media_filter(MediaKind::GiveawayWinners)
+}
+
+/// Gift code service message.
+#[must_use]
+pub fn gift_code() -> Filter {
+    service_filter("gift_code")
+}
+
+/// Gift service message.
+#[must_use]
+pub fn gift() -> Filter {
+    service_filter("gift")
+}
+
+/// Users shared service message.
+#[must_use]
+pub fn users_shared() -> Filter {
+    service_filter("users_shared")
+}
+
+/// Chat shared service message.
+#[must_use]
+pub fn chat_shared() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("chat_shared"))
+}
+
+/// Video.
+#[must_use]
+pub fn video() -> Filter {
+    media_filter(MediaKind::Video)
+}
+
+/// Part of an album.
+#[must_use]
+pub fn media_group() -> Filter {
+    Filter::message(|_, view| view.grouped_id.is_some())
+}
+
+/// Voice note.
+#[must_use]
+pub fn voice() -> Filter {
+    media_filter(MediaKind::Voice)
+}
+
+/// Video note.
+#[must_use]
+pub fn video_note() -> Filter {
+    media_filter(MediaKind::VideoNote)
+}
+
+/// Contact.
+#[must_use]
+pub fn contact() -> Filter {
+    media_filter(MediaKind::Contact)
+}
+
+/// Location.
+#[must_use]
+pub fn location() -> Filter {
+    media_filter(MediaKind::Location)
+}
+
+/// Live location.
+#[must_use]
+pub fn live_location() -> Filter {
+    media_filter(MediaKind::LiveLocation)
+}
+
+/// Venue.
+#[must_use]
+pub fn venue() -> Filter {
+    media_filter(MediaKind::Venue)
+}
+
+/// Web page preview.
+#[must_use]
+pub fn web_page() -> Filter {
+    media_filter(MediaKind::WebPage)
+}
+
+/// Poll.
+#[must_use]
+pub fn poll() -> Filter {
+    media_filter(MediaKind::Poll)
+}
+
+/// Dice.
+#[must_use]
+pub fn dice() -> Filter {
+    media_filter(MediaKind::Dice)
+}
+
+/// Reply with a quote.
+#[must_use]
+pub fn quote() -> Filter {
+    Filter::message(|_, view| view.has_quote)
+}
+
+/// Media with a spoiler. The raw flag lands with the phase-5 types; until
+/// then this matches nothing rather than guessing.
+#[must_use]
+pub fn media_spoiler() -> Filter {
+    Filter::message(|_, _| false)
+}
+
+/// Private chat.
+#[must_use]
+pub fn private() -> Filter {
+    Filter::message(|_, view| get_peer_type(view.chat_id) == Some(PeerType::User))
+}
+
+/// Group or supergroup.
+#[must_use]
+pub fn group() -> Filter {
+    Filter::message(|context, view| {
+        matches!(
+            get_peer_type(view.chat_id),
+            Some(PeerType::Chat | PeerType::Channel)
+        ) && !context.linked_channel_chat_ids.contains(&view.chat_id)
+            && view.sender_chat_id != Some(view.chat_id)
+    })
+}
+
+/// Channel post.
+#[must_use]
+pub fn channel() -> Filter {
+    Filter::message(|_, view| {
+        get_peer_type(view.chat_id) == Some(PeerType::Channel)
+            && view.sender_chat_id == Some(view.chat_id)
+    })
+}
+
+/// Direct-messages chat.
+#[must_use]
+pub fn direct() -> Filter {
+    Filter::message(|context, view| context.direct_chat_ids.contains(&view.chat_id))
+}
+
+/// Forum supergroup.
+#[must_use]
+pub fn forum() -> Filter {
+    Filter::message(|context, view| context.forum_chat_ids.contains(&view.chat_id))
+}
+
+/// Story media.
+#[must_use]
+pub fn story() -> Filter {
+    media_filter(MediaKind::Story)
+}
+
+/// New members joined.
+#[must_use]
+pub fn new_chat_members() -> Filter {
+    service_filter("new_chat_members")
+}
+
+/// A member left.
+#[must_use]
+pub fn left_chat_member() -> Filter {
+    service_filter("left_chat_member")
+}
+
+/// Chat title changed.
+#[must_use]
+pub fn new_chat_title() -> Filter {
+    service_filter("new_chat_title")
+}
+
+/// Chat photo changed.
+#[must_use]
+pub fn new_chat_photo() -> Filter {
+    service_filter("new_chat_photo")
+}
+
+/// Chat photo deleted.
+#[must_use]
+pub fn delete_chat_photo() -> Filter {
+    service_filter("delete_chat_photo")
+}
+
+/// Basic group created.
+#[must_use]
+pub fn group_chat_created() -> Filter {
+    service_filter("group_chat_created")
+}
+
+/// Supergroup created.
+#[must_use]
+pub fn supergroup_chat_created() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("supergroup_chat_created"))
+}
+
+/// Channel created.
+#[must_use]
+pub fn channel_chat_created() -> Filter {
+    service_filter("channel_chat_created")
+}
+
+/// Migrated to a supergroup.
+#[must_use]
+pub fn migrate_to_chat_id() -> Filter {
+    service_filter("migrate_to_chat_id")
+}
+
+/// Migrated from a basic group.
+#[must_use]
+pub fn migrate_from_chat_id() -> Filter {
+    service_filter("migrate_from_chat_id")
+}
+
+/// Pinned message service event.
+#[must_use]
+pub fn pinned_message() -> Filter {
+    service_filter("pinned_message")
+}
+
+/// Game high score.
+#[must_use]
+pub fn game_high_score() -> Filter {
+    service_filter("game_high_score")
+}
+
+/// Has a reply keyboard.
+#[must_use]
+pub fn reply_keyboard() -> Filter {
+    Filter::message(|_, view| view.reply_keyboard)
+}
+
+/// Has an inline keyboard.
+#[must_use]
+pub fn inline_keyboard() -> Filter {
+    Filter::message(|_, view| view.inline_keyboard)
+}
+
+/// The account was mentioned.
+#[must_use]
+pub fn mentioned() -> Filter {
+    Filter::message(|_, view| view.mentioned)
+}
+
+/// Sent via an inline bot.
+#[must_use]
+pub fn via_bot() -> Filter {
+    Filter::message(|_, view| view.via_bot_id.is_some())
+}
+
+/// The account is an admin in this chat.
+#[must_use]
+pub fn admin() -> Filter {
+    Filter::message(|context, view| context.admin_chat_ids.contains(&view.chat_id))
+}
+
+/// Video chat started.
+#[must_use]
+pub fn video_chat_started() -> Filter {
+    service_filter("video_chat_started")
+}
+
+/// Video chat ended.
+#[must_use]
+pub fn video_chat_ended() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("video_chat_ended"))
+}
+
+/// Business message.
+#[must_use]
+pub fn business() -> Filter {
+    Filter::message(|_, view| view.business_connection_id.is_some())
+}
+
+/// Members invited to a video chat.
+#[must_use]
+pub fn video_chat_members_invited() -> Filter {
+    service_filter("video_chat_members_invited")
+}
+
+/// Successful payment.
+#[must_use]
+pub fn successful_payment() -> Filter {
+    service_filter("successful_payment")
+}
+
+/// Any service message.
+#[must_use]
+pub fn service() -> Filter {
+    Filter::message(|_, view| view.service_action.is_some())
+}
+
+/// Any media.
+#[must_use]
+pub fn media() -> Filter {
+    Filter::message(|_, view| view.media.is_some())
+}
+
+/// Scheduled message.
+#[must_use]
+pub fn scheduled() -> Filter {
+    Filter::message(|_, view| view.scheduled)
+}
+
+/// Sent from the scheduled queue.
+#[must_use]
+pub fn from_scheduled() -> Filter {
+    Filter::message(|_, view| view.from_scheduled)
+}
+
+/// Paid message.
+#[must_use]
+pub fn paid_message() -> Filter {
+    Filter::message(|_, view| view.paid)
+}
+
+/// In a channel's linked discussion group.
+#[must_use]
+pub fn linked_channel() -> Filter {
+    Filter::message(|context, view| context.linked_channel_chat_ids.contains(&view.chat_id))
+}
+
+/// Gift purchase offer.
+#[must_use]
+pub fn gift_offer() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("gift_offer"))
+}
+
+/// Gift offer accepted.
+#[must_use]
+pub fn gift_offer_accepted() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("gift_offer_accepted"))
+}
+
+/// Gift offer rejected.
+#[must_use]
+pub fn gift_offer_rejected() -> Filter {
+    Filter::message(|_, view| view.service_action == Some("gift_offer_rejected"))
+}
+
+/// Ephemeral message.
+#[must_use]
+pub fn ephemeral() -> Filter {
+    Filter::message(|_, view| view.ephemeral)
+}
+
+/// Bot command filter, Kurigram's `filters.command`: matches `/name`,
+/// `/name@botusername` and the given prefixes, case-insensitively.
+#[must_use]
+pub fn command(commands: &[&str], prefixes: &[char]) -> Filter {
+    let commands: Vec<String> = commands.iter().map(|name| name.to_lowercase()).collect();
+    let prefixes: Vec<char> = if prefixes.is_empty() {
+        vec!['/']
+    } else {
+        prefixes.to_vec()
+    };
+    Filter::message(move |_, view| {
+        let text = view.text.trim_start();
+        let Some(first) = text.chars().next() else {
+            return false;
+        };
+        if !prefixes.contains(&first) {
+            return false;
+        }
+        let rest = &text[first.len_utf8()..];
+        let word = rest.split_whitespace().next().unwrap_or("");
+        let name = word.split('@').next().unwrap_or("").to_lowercase();
+        commands.contains(&name)
+    })
+}
+
+/// Text matching a pattern, Kurigram's `filters.regex`. Without a regex
+/// engine dependency this supports the common shapes literally: `^` and `$`
+/// anchors and plain substring search otherwise; the full engine lands with
+/// the parser phase.
+#[must_use]
+pub fn regex(pattern: &str) -> Filter {
+    let pattern = pattern.to_string();
+    Filter::message(move |_, view| {
+        let text = &view.text;
+        if let Some(rest) = pattern.strip_prefix('^') {
+            if let Some(core) = rest.strip_suffix('$') {
+                return text == core;
+            }
+            return text.starts_with(rest);
+        }
+        if let Some(core) = pattern.strip_suffix('$') {
+            return text.ends_with(core);
+        }
+        text.contains(&pattern)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::MessageView;
+
+    fn event(view: MessageView) -> Event {
+        Event::Message(view)
+    }
+
+    #[test]
+    fn combinators_and_command() {
+        let context = FilterContext {
+            me_id: Some(42),
+            ..FilterContext::default()
+        };
+        let view = MessageView {
+            id: 1,
+            chat_id: -100_123,
+            from_id: Some(7),
+            text: "/Start@SomeBot hello".to_string(),
+            ..MessageView::default()
+        };
+        assert!(command(&["start"], &[]).check(&context, &event(view.clone())));
+        assert!(!command(&["stop"], &[]).check(&context, &event(view.clone())));
+        assert!((incoming() & text()).check(&context, &event(view.clone())));
+        assert!((outgoing() | incoming()).check(&context, &event(view.clone())));
+        assert!((!outgoing()).check(&context, &event(view)));
+    }
+
+    #[test]
+    fn chat_type_filters() {
+        let context = FilterContext::default();
+        let private_view = MessageView {
+            chat_id: 42,
+            text: "hi".to_string(),
+            ..MessageView::default()
+        };
+        assert!(private().check(&context, &event(private_view)));
+        let channel_view = MessageView {
+            chat_id: -1_000_000_001_234,
+            sender_chat_id: Some(-1_000_000_001_234),
+            text: "post".to_string(),
+            ..MessageView::default()
+        };
+        assert!(channel().check(&context, &event(channel_view.clone())));
+        assert!(!group().check(&context, &event(channel_view)));
+    }
+}
