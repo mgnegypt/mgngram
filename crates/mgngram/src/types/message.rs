@@ -25,6 +25,7 @@ use crate::types::interaction::{
 };
 use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, VideoNote, Voice};
 use crate::types::media_extra::{Contact, Dice, Game, Invoice, Location, Poll, Venue, WebPage};
+use crate::types::media_extra2::{Checklist, Giveaway, GiveawayWinners, PaidMediaInfo};
 use crate::types::service::ServiceAction;
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
@@ -90,6 +91,10 @@ pub struct Message {
     pub poll: Option<Poll>,
     pub dice: Option<Dice>,
     pub web_page: Option<WebPage>,
+    pub giveaway: Option<Giveaway>,
+    pub giveaway_winners: Option<GiveawayWinners>,
+    pub paid_media: Option<PaidMediaInfo>,
+    pub checklist: Option<Checklist>,
     pub media_group_id: Option<i64>,
     pub views: Option<i32>,
     pub forwards: Option<i32>,
@@ -173,6 +178,10 @@ impl Message {
             poll: None,
             dice: None,
             web_page: None,
+            giveaway: None,
+            giveaway_winners: None,
+            paid_media: None,
+            checklist: None,
             media_group_id: None,
             views: None,
             forwards: None,
@@ -681,18 +690,22 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
         }
         RawMessageMedia::MessageMediaGiveaway { .. } => {
             message.media_type = Some(MessageMediaType::Giveaway);
+            message.giveaway = Giveaway::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaGiveawayResults { .. } => {
             message.media_type = Some(MessageMediaType::GiveawayWinners);
+            message.giveaway_winners = GiveawayWinners::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaPaidMedia { .. } => {
             message.media_type = Some(MessageMediaType::PaidMedia);
+            message.paid_media = PaidMediaInfo::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaToDo { .. } => {
             message.media_type = Some(MessageMediaType::Checklist);
+            message.checklist = Checklist::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaWidget { .. } => {

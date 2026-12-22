@@ -786,8 +786,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ChatOwnerLeft`
 - [ ] `ChatTheme`
 - [ ] `CheckedGiftCode`
-- [ ] `Checklist`
-- [ ] `ChecklistTask`
+- [x] `Checklist`
+- [x] `ChecklistTask`
 - [ ] `ChecklistTasksAdded`
 - [ ] `ChecklistTasksDone`
 - [ ] `CommunityChatAdded`
@@ -831,11 +831,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `GiftedGrams`
 - [ ] `GiftedPremium`
 - [ ] `GiftedStars`
-- [ ] `Giveaway`
+- [x] `Giveaway`
 - [ ] `GiveawayCompleted`
 - [ ] `GiveawayCreated`
 - [ ] `GiveawayPrizeStars`
-- [ ] `GiveawayWinners`
+- [x] `GiveawayWinners`
 - [ ] `InputChecklistTask`
 - [x] `Invoice`
 - [x] `LinkPreviewOptions`
@@ -867,8 +867,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `NewsfeedSponsoredMessages`
 - [ ] `SponsoredMessageReportOption`
 - [ ] `SponsoredMessageReportResult`
-- [ ] `PaidMediaInfo`
-- [ ] `PaidMediaPreview`
+- [x] `PaidMediaInfo`
+- [x] `PaidMediaPreview`
 - [ ] `PaidMessagesPriceChanged`
 - [ ] `PaidMessagesRefunded`
 - [ ] `PaidMessagesWaived`
