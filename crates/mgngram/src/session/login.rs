@@ -312,4 +312,81 @@ mod tests {
         ];
         assert_eq!(derived, expected);
     }
+
+    fn password_with(p: Vec<u8>, g: i32, srp_b: Vec<u8>) -> account_types::Password {
+        account_types::Password::Password {
+            has_recovery: false,
+            has_secure_values: false,
+            has_password: true,
+            current_algo: Some(Box::new(
+                PasswordKdfAlgo::PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow {
+                    salt1: vec![1, 2, 3],
+                    salt2: vec![4, 5, 6],
+                    g,
+                    p,
+                },
+            )),
+            srp_B: Some(srp_b),
+            srp_id: Some(42),
+            hint: None,
+            email_unconfirmed_pattern: None,
+            new_algo: Box::new(PasswordKdfAlgo::PasswordKdfAlgoUnknown),
+            new_secure_algo: Box::new(
+                mgngram_tl::generated::types::SecurePasswordKdfAlgo::SecurePasswordKdfAlgoUnknown,
+            ),
+            secure_random: Vec::new(),
+            pending_reset_date: None,
+            login_email_pattern: None,
+        }
+    }
+
+    #[test]
+    fn srp_rejects_zero_or_oversized_p() {
+        // Issue #23 item 2: p == 0 panics in modpow and p longer
+        // than 256 bytes is not a 2048-bit SRP prime.
+        assert!(compute_password_check(&password_with(vec![0u8; 256], 3, vec![2]), "pw").is_none());
+        let mut long_p = vec![0xffu8; 257];
+        long_p[256] = 0xfb;
+        assert!(compute_password_check(&password_with(long_p, 3, vec![2]), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_rejects_composite_p_and_bad_g() {
+        // 256-byte odd composite (all-ones is divisible by 3, 5, ...)
+        // and generators outside the MTProto 2..=7 range, plus a
+        // non-residue g for the real DH prime, must be refused.
+        assert!(
+            compute_password_check(&password_with(vec![0xffu8; 256], 3, vec![2]), "pw").is_none()
+        );
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        assert!(compute_password_check(&password_with(prime.clone(), 1, vec![2]), "pw").is_none());
+        assert!(compute_password_check(&password_with(prime.clone(), 8, vec![2]), "pw").is_none());
+        assert!(compute_password_check(&password_with(prime, 2, vec![2]), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_rejects_out_of_range_b() {
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        assert!(
+            compute_password_check(&password_with(prime.clone(), 3, vec![0]), "pw").is_none()
+        );
+        assert!(
+            compute_password_check(&password_with(prime.clone(), 3, prime.clone()), "pw")
+                .is_none()
+        );
+        let mut long_b = vec![0u8; 257];
+        long_b[256] = 2;
+        assert!(compute_password_check(&password_with(prime, 3, long_b), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_accepts_valid_parameters() {
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        let check = compute_password_check(&password_with(prime, 3, vec![2]), "pw")
+            .expect("valid SRP parameters");
+        let InputCheckPasswordSRP::InputCheckPasswordSRP { srp_id, A, M1 } = check;
+        assert_eq!(srp_id, 42);
+        assert_eq!(A.len(), 256);
+        assert_eq!(M1.len(), 32);
+    }
 }
