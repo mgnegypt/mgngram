@@ -129,10 +129,20 @@ mod tests {
     fn decompose_factors_pq() {
         // 0x17ED48941A08F981 = 1229739323 * 1402015859 (MTProto example size).
         let pq = 1_229_739_323u64 * 1_402_015_859;
-        let factor = decompose(pq);
+        let factor = decompose(pq).expect("composite pq factors");
         assert!(factor == 1_229_739_323 || factor == 1_402_015_859);
         assert_eq!(pq % factor, 0);
-        assert_eq!(decompose(2 * 999_999_937), 2);
+        assert_eq!(decompose(2 * 999_999_937), Some(2));
+    }
+
+    #[test]
+    fn decompose_rejects_unfactorable_pq_instead_of_looping() {
+        // Issue #23 item 4: resPQ is unencrypted, so pq = 1 or a prime
+        // must fail fast instead of pegging a worker forever.
+        assert_eq!(decompose(0), None);
+        assert_eq!(decompose(1), None);
+        assert_eq!(decompose(3), None);
+        assert_eq!(decompose(999_999_937), None);
     }
 
     #[test]

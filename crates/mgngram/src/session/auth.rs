@@ -354,4 +354,64 @@ mod tests {
         let parsed = parse_server_dh_inner_data(&bytes).expect("padded inner data parses");
         assert_eq!(parsed, inner);
     }
+
+    #[test]
+    fn dh_range_rejects_oversized_g_a_and_uses_2048_minus_64_bound() {
+        // Issue #23 item 3: g_a longer than 256 bytes panicked in the
+        // padding slice, and the bound was 2^(2048-72), not 2^(2048-64).
+        let prime = prime::dh_prime_bytes();
+        assert!(!check_dh_range(&[1u8; 257], &prime));
+        assert!(!check_dh_range(&[], &prime));
+        let mut lower = [0u8; 256];
+        lower[7] = 1; // exactly 2^(2048-64): not strictly greater
+        assert!(!check_dh_range(&lower, &prime));
+        lower[255] = 1;
+        assert!(check_dh_range(&lower, &prime));
+        // prime - 2^(2048-64) is not strictly smaller; one less is.
+        let mut upper = prime.clone();
+        let mut borrow = 1u16;
+        for index in (0..=7).rev() {
+            let byte = u16::from(upper[index]);
+            if byte >= borrow {
+                upper[index] = u8::try_from(byte - borrow).expect("fits");
+                borrow = 0;
+            } else {
+                upper[index] = u8::try_from(byte + 256 - borrow).expect("fits");
+                borrow = 1;
+            }
+        }
+        assert!(!check_dh_range(&upper, &prime));
+        upper[255] -= 1;
+        assert!(check_dh_range(&upper, &prime));
+    }
+
+    #[test]
+    fn dh_g_must_be_a_valid_generator_for_the_prime() {
+        // Issue #23 item 3: MTProto generator rules for the current
+        // prime admit g = 3, 4, 7 only.
+        let prime = prime::dh_prime_bytes();
+        for g in [3, 4, 7] {
+            assert!(is_valid_g(g, &prime), "g={g}");
+        }
+        for g in [-3, 0, 1, 2, 5, 6, 8] {
+            assert!(!is_valid_g(g, &prime), "g={g}");
+        }
+    }
+
+    #[test]
+    fn new_nonce_hash1_is_verified_against_the_auth_key() {
+        // Issue #23 item 1: dh_gen_ok is unencrypted; its
+        // new_nonce_hash1 must prove the server derived the same key.
+        let new_nonce = [7u8; 32];
+        let auth_key = [9u8; 256];
+        let aux_hash = &Sha1::digest(auth_key)[..8];
+        let expected =
+            Sha1::digest([new_nonce.as_slice(), &[1u8], aux_hash].concat())[4..20].to_vec();
+        assert!(verify_new_nonce_hash1(&new_nonce, &auth_key, &expected));
+        let mut tampered = expected.clone();
+        tampered[0] ^= 1;
+        assert!(!verify_new_nonce_hash1(&new_nonce, &auth_key, &tampered));
+        assert!(!verify_new_nonce_hash1(&new_nonce, &[8u8; 256], &expected));
+        assert!(!verify_new_nonce_hash1(&new_nonce, &auth_key, &expected[..15]));
+    }
 }
