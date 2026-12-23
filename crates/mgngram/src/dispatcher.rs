@@ -64,8 +64,12 @@ impl Dispatcher {
     /// `Any` handlers match regardless, in the same group order, so a raw
     /// handler and a message handler in one group compete for that group
     /// exactly like Kurigram, and `Any` runs at most once per update.
-    fn dispatch_pass(&mut self, classified: Option<&(HandlerKind, Event)>, raw: &Event) -> usize {
-        let mut ran = 0;
+    fn dispatch_pass(
+        &mut self,
+        classified: Option<&(HandlerKind, Event)>,
+        raw: &Event,
+        ran: &mut usize,
+    ) {
         // The `Any` extension runs exactly once per update, across all
         // groups, not once per group.
         let mut any_ran = false;
@@ -100,18 +104,17 @@ impl Dispatcher {
                 {
                     continue;
                 }
-                ran += 1;
+                *ran += 1;
                 if handler.kind == HandlerKind::Any {
                     any_ran = true;
                 }
                 match (handler.callback)(event) {
-                    Propagation::Stop => return ran,
+                    Propagation::Stop => return,
                     Propagation::Continue => {}
                     Propagation::NextGroup => break,
                 }
             }
         }
-        ran
     }
 
     /// Dispatches one raw TL update in a single group-ordered pass: raw
@@ -130,7 +133,9 @@ impl Dispatcher {
             };
             (kind, event)
         });
-        self.dispatch_pass(classified.as_ref(), &raw)
+        let mut ran = 0;
+        self.dispatch_pass(classified.as_ref(), &raw, &mut ran);
+        ran
     }
 
     /// Dispatches an error to error handlers only, Kurigram's exception
@@ -147,16 +152,28 @@ impl Dispatcher {
                 if handler.kind != HandlerKind::Error {
                     continue;
                 }
-                if let Some(filter) = &handler.filter
-                    && !filter.check(&self.context, event)
-                {
-                    continue;
+                // A panicking filter is isolated the same way as a
+                // panicking callback and counts as no match: the
+                // exception path must never unwind into the pump
+                // before reconnection is scheduled (issue #26).
+                if let Some(filter) = &handler.filter {
+                    let context = &self.context;
+                    let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        filter.check(context, event)
+                    }));
+                    if !matches!(passes, Ok(true)) {
+                        continue;
+                    }
                 }
                 ran += 1;
-                match (handler.callback)(event) {
-                    Propagation::Stop => return ran,
-                    Propagation::Continue => {}
-                    Propagation::NextGroup => break,
+                // A panicking error handler is isolated per handler:
+                // later error handlers still run, and the exception
+                // path itself never crashes the caller (issue #26).
+                let callback = &mut handler.callback;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event))) {
+                    Ok(Propagation::Stop) => return ran,
+                    Ok(Propagation::Continue) | Err(_) => {}
+                    Ok(Propagation::NextGroup) => break,
                 }
             }
         }
@@ -164,8 +181,20 @@ impl Dispatcher {
     }
 
     /// Dispatches a lifecycle event (connect/start/stop/disconnect).
+    /// A panicking lifecycle handler is caught and routed to error
+    /// handlers: a Disconnect panic must never kill the updates pump
+    /// before reconnection is scheduled (issue #26 item 7).
     pub fn dispatch_lifecycle(&mut self, kind: HandlerKind) -> usize {
-        self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
+        // The counter lives outside the unwind boundary, so a panic
+        // still reports the callbacks that ran before it.
+        let mut ran = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle, &mut ran);
+        }));
+        if result.is_err() {
+            self.dispatch_error(&Event::Lifecycle);
+        }
+        ran
     }
 }
 
@@ -418,6 +447,118 @@ mod tests {
         );
         assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 1);
         assert_eq!(*log.lock().unwrap(), vec!["start".to_string()]);
+    }
+
+    #[test]
+    fn panicking_disconnect_handler_is_isolated_and_routed_to_error() {
+        // Issue #26 item 7: a panicking Disconnect handler must not
+        // kill the updates pump before reconnect is scheduled.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Disconnect, |_| panic!("disconnect boom")),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("error".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        dispatcher.dispatch_lifecycle(HandlerKind::Disconnect);
+        assert_eq!(*log.lock().unwrap(), vec!["error".to_string()]);
+    }
+
+    #[test]
+    fn panicking_error_handler_does_not_stop_later_error_handlers() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, |_| panic!("error boom")),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("second".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        dispatcher.dispatch_error(&Event::Lifecycle);
+        assert_eq!(*log.lock().unwrap(), vec!["second".to_string()]);
+    }
+
+    #[test]
+    fn panicking_error_filter_is_isolated_like_the_callback() {
+        // CodeRabbit on PR #32: a panicking filter on an Error
+        // handler unwound through dispatch_error and could kill the
+        // pump before reconnection was scheduled.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::with_filter(
+                HandlerKind::Error,
+                filters::Filter::create(|_, _| panic!("filter boom")),
+                |_| Propagation::NextGroup,
+            ),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("second".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        // A lifecycle panic routes into this same error path.
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Disconnect, |_| panic!("disconnect boom")),
+            0,
+        );
+        dispatcher.dispatch_lifecycle(HandlerKind::Disconnect);
+        assert_eq!(*log.lock().unwrap(), vec!["second".to_string()]);
+        assert_eq!(dispatcher.dispatch_error(&Event::Lifecycle), 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["second".to_string(), "second".to_string()]
+        );
+    }
+
+    #[test]
+    fn lifecycle_panic_returns_the_real_callback_count() {
+        // CodeRabbit on PR #32: callbacks that ran before the panic
+        // were reported as zero.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, move |_| {
+                seen.lock().unwrap().push("first".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, |_| panic!("start boom")),
+            1,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("error".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["first".to_string(), "error".to_string()]
+        );
     }
 
     #[test]
