@@ -84,6 +84,13 @@ pub struct Session {
     inner: Arc<Inner>,
 }
 
+fn session_closed() -> SessionError {
+    SessionError::Io(io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "session closed",
+    ))
+}
+
 fn now_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -173,14 +180,36 @@ impl Session {
         seq_no
     }
 
+    fn is_stopped(&self) -> bool {
+        self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Sends one TL body and, when `wait_response`, registers a pending
-    /// result keyed by the message id.
+    /// result keyed by the message id. Returns the message id so the
+    /// waiter can drop its pending entry when it stops waiting.
+    ///
+    /// Allocation of `(msg_id, seq_no)`, pending registration, and the
+    /// wire write all happen under the sender lock: concurrent sends
+    /// cannot overtake each other between allocating their ids and
+    /// reaching the wire, which is the order the server checks.
+    /// Lock order is sender first, then the id/seq/pending/salt locks;
+    /// no other path takes those locks and then the sender.
     async fn send_body(
         &self,
         body: Vec<u8>,
         content_related: bool,
         wait_response: bool,
-    ) -> Result<Option<oneshot::Receiver<Result<Vec<u8>, SessionError>>>, SessionError> {
+    ) -> Result<
+        (
+            i64,
+            Option<oneshot::Receiver<Result<Vec<u8>, SessionError>>>,
+        ),
+        SessionError,
+    > {
+        let mut sender = self.inner.sender.lock().await;
+        if self.is_stopped() {
+            return Err(session_closed());
+        }
         let msg_id = self.next_msg_id().await;
         let seq_no = self.next_seq_no(content_related).await;
         let message = Message {
@@ -189,8 +218,18 @@ impl Session {
             body: RawObject(body),
         };
         let receiver = if wait_response {
-            let (sender, receiver) = oneshot::channel();
-            self.inner.pending.lock().await.insert(msg_id, sender);
+            let (pending_sender, receiver) = oneshot::channel();
+            let mut pending = self.inner.pending.lock().await;
+            // Recheck under the pending lock, closing the race with
+            // stop(): either this entry lands before fail_pending
+            // drains the map (and is failed by it), or stop already
+            // landed and nothing is registered on a dead session.
+            // The seq_no allocated above is simply never sent; a
+            // stopped session never sends again, so no gap matters.
+            if self.is_stopped() {
+                return Err(session_closed());
+            }
+            pending.insert(msg_id, pending_sender);
             Some(receiver)
         } else {
             None
@@ -203,12 +242,30 @@ impl Session {
             &self.inner.auth_key,
             &self.inner.auth_key_id,
         );
-        let result = self.inner.sender.lock().await.send(&packet).await;
-        if let Err(error) = result {
+        if let Err(error) = sender.send(&packet).await {
             self.inner.pending.lock().await.remove(&msg_id);
             return Err(SessionError::Io(error));
         }
-        Ok(receiver)
+        Ok((msg_id, receiver))
+    }
+
+    /// Waits for the reply registered under `msg_id`. On timeout the
+    /// pending entry is removed, so a late reply resolves nothing
+    /// and the map does not leak an entry per timed-out call.
+    async fn await_reply(
+        &self,
+        msg_id: i64,
+        receiver: oneshot::Receiver<Result<Vec<u8>, SessionError>>,
+        wait: Duration,
+    ) -> Result<Vec<u8>, SessionError> {
+        match tokio::time::timeout(wait, receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(session_closed()),
+            Err(_) => {
+                self.inner.pending.lock().await.remove(&msg_id);
+                Err(SessionError::Timeout)
+            }
+        }
     }
 
     /// Invokes a TL function and waits for its typed response, retrying once
@@ -230,24 +287,17 @@ impl Session {
     /// Returns [`SessionError`] on I/O failure, RPC error, or timeout.
     pub async fn invoke_raw(&self, body: Vec<u8>) -> Result<Vec<u8>, SessionError> {
         for attempt in 0..2 {
-            let receiver = self
-                .send_body(body.clone(), true, true)
-                .await?
+            let (msg_id, receiver) = self.send_body(body.clone(), true, true).await?;
+            let receiver = receiver
                 .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
-            match tokio::time::timeout(Duration::from_secs(15), receiver).await {
-                Ok(Ok(result)) => match result {
-                    Ok(bytes) => return Ok(bytes),
-                    Err(SessionError::Malformed(message))
-                        if message == "bad_server_salt" && attempt == 0 => {}
-                    Err(error) => return Err(error),
-                },
-                Ok(Err(_)) => {
-                    return Err(SessionError::Io(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "session closed",
-                    )));
-                }
-                Err(_) => return Err(SessionError::Timeout),
+            match self
+                .await_reply(msg_id, receiver, Duration::from_secs(15))
+                .await
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(SessionError::Malformed(message))
+                    if message == "bad_server_salt" && attempt == 0 => {}
+                Err(error) => return Err(error),
             }
         }
         Err(SessionError::Timeout)
@@ -260,14 +310,14 @@ impl Session {
     /// Returns [`SessionError`] when the ping fails.
     pub async fn ping(&self) -> Result<(), SessionError> {
         let ping_id = self.next_msg_id().await;
-        let receiver = self
+        let (msg_id, receiver) = self
             .send_body(Ping { ping_id }.to_bytes(), false, true)
-            .await?
-            .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
-        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
-            Ok(Ok(Ok(_))) => Ok(()),
-            _ => Err(SessionError::Timeout),
-        }
+            .await?;
+        let receiver =
+            receiver.ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
+        self.await_reply(msg_id, receiver, Duration::from_secs(10))
+            .await
+            .map(|_| ())
     }
 
     /// Stops the receive loop and fails every pending waiter, even
@@ -284,10 +334,7 @@ impl Session {
     async fn fail_pending(&self) {
         let mut pending = self.inner.pending.lock().await;
         for (_, sender) in pending.drain() {
-            let _ = sender.send(Err(SessionError::Io(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "session closed",
-            ))));
+            let _ = sender.send(Err(session_closed()));
         }
     }
 
@@ -344,7 +391,7 @@ impl Session {
                 let notified = self.inner.stop_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                if self.is_stopped() {
                     break;
                 }
                 let mut receiver = self.inner.receiver.lock().await;
@@ -403,7 +450,7 @@ impl Session {
         let notified = self.inner.stop_notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.is_stopped() {
             return;
         }
         tokio::select! {
