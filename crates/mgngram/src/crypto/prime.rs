@@ -58,7 +58,7 @@ fn is_prime(n: u64) -> bool {
     let mut d = n - 1;
     let s = d.trailing_zeros();
     d >>= s;
-    for base in [2u64, 325, 9375, 28178, 450775, 9780504, 1795265022] {
+    for base in [2u64, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
         let a = base % n;
         if a == 0 {
             continue;
@@ -170,7 +170,11 @@ fn pollard_brent(pq: u64, seed: u64, budget: &mut u64) -> Option<u64> {
     }
     // Only a proper factor satisfies the contract; an exhausted
     // backtrack can leave g == 1, which is not a factor.
-    if g > 1 && g < pq { Some(g) } else { None }
+    if g > 1 && g < pq {
+        Some(g)
+    } else {
+        None
+    }
 }
 
 /// Computes `base^exponent mod modulus` on big-endian byte strings, returning
