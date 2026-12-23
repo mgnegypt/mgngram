@@ -22,12 +22,80 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
+fn mul_mod(a: u64, b: u64, modulus: u64) -> u64 {
+    ((u128::from(a) * u128::from(b)) % u128::from(modulus)) as u64
+}
+
+fn pow_mod(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
+    let mut result = 1u64;
+    base %= modulus;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = mul_mod(result, base, modulus);
+        }
+        base = mul_mod(base, base, modulus);
+        exponent >>= 1;
+    }
+    result
+}
+
+/// Deterministic Miller-Rabin primality test for the full `u64` range,
+/// using the known seven-base set that is exact below 2^64. A prime
+/// `pq` can never be a product of two primes, so it is rejected here
+/// in microseconds instead of burning the whole Pollard budget.
+fn is_prime(n: u64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    for small in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        if n == small {
+            return true;
+        }
+        if n.is_multiple_of(small) {
+            return false;
+        }
+    }
+    let mut d = n - 1;
+    let s = d.trailing_zeros();
+    d >>= s;
+    for base in [2u64, 325, 9375, 28178, 450775, 9780504, 1795265022] {
+        let a = base % n;
+        if a == 0 {
+            continue;
+        }
+        let mut x = pow_mod(a, d, n);
+        if x == 1 || x == n - 1 {
+            continue;
+        }
+        let mut composite = true;
+        for _ in 1..s {
+            x = mul_mod(x, x, n);
+            if x == n - 1 {
+                composite = false;
+                break;
+            }
+        }
+        if composite {
+            return false;
+        }
+    }
+    true
+}
+
+/// Total Pollard iterations shared across every seed and the
+/// backtracking loop. A legitimate `pq` (a product of two roughly
+/// 32-bit primes) factors in about 2^16 steps, so this budget is
+/// generous for the real case while capping the total work an
+/// untrusted `resPQ` can force, instead of a per-seed bound whose
+/// cost multiplies across retries (issue #23, Codex P1).
+const MAX_FACTOR_WORK: u64 = 1 << 22;
+
 /// Factors `pq` into one of its prime factors with Pollard's rho (Brent's
 /// variant), as Kurigram's `decompose` does. The seeds are fixed instead of
 /// random so the result is reproducible; `pq` is at most 64-bit here.
 ///
 /// Returns `None` when `pq` cannot be a product of two primes (`pq < 4`
-/// or prime) or no seed finds a factor within the bounded retries:
+/// or prime) or no seed finds a factor within the shared work budget:
 /// `resPQ` arrives unencrypted, so an unfactorable `pq` must fail fast
 /// instead of looping forever on a worker thread (issue #23).
 #[must_use]
@@ -38,17 +106,21 @@ pub fn decompose(pq: u64) -> Option<u64> {
     if pq.is_multiple_of(2) {
         return Some(2);
     }
-    // Deterministic seeds derived from pq, retried a bounded number of
-    // times; a prime pq never yields a factor.
-    (1..=64).find_map(|seed| pollard_brent(pq, seed))
+    if is_prime(pq) {
+        return None;
+    }
+    // Deterministic seeds derived from pq, retried under one shared
+    // work budget so the retries cannot multiply the total cost.
+    let mut budget = MAX_FACTOR_WORK;
+    (1..=64).find_map(|seed| pollard_brent(pq, seed, &mut budget))
 }
 
 #[allow(clippy::many_single_char_names, clippy::cast_possible_truncation)]
-fn pollard_brent(pq: u64, seed: u64) -> Option<u64> {
+fn pollard_brent(pq: u64, seed: u64, budget: &mut u64) -> Option<u64> {
     let pq128 = u128::from(pq);
-    let mul_mod = |a: u64, b: u64| -> u64 { ((u128::from(a) * u128::from(b)) % pq128) as u64 };
+    let mul = |a: u64, b: u64| -> u64 { ((u128::from(a) * u128::from(b)) % pq128) as u64 };
     let f =
-        |x: u64, c: u64| -> u64 { ((u128::from(mul_mod(x, x)) + u128::from(c)) % pq128) as u64 };
+        |x: u64, c: u64| -> u64 { ((u128::from(mul(x, x)) + u128::from(c)) % pq128) as u64 };
 
     let mut y = seed % pq;
     let c = (seed * 2 + 1) % pq;
@@ -62,27 +134,33 @@ fn pollard_brent(pq: u64, seed: u64) -> Option<u64> {
     while g == 1 {
         x = y;
         for _ in 0..r {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
             y = f(y, c);
         }
         let mut k = 0;
         while k < r && g == 1 {
             ys = y;
             for _ in 0..m.min(r - k) {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
                 y = f(y, c);
-                q = mul_mod(q, x.abs_diff(y));
+                q = mul(q, x.abs_diff(y));
             }
             g = gcd(q, pq);
             k += m;
         }
         r *= 2;
-        if r > (1 << 24) {
-            return None;
-        }
     }
     if g == pq {
-        // Bounded backtracking: the cycle length is at most pq, and an
-        // unbounded loop here is the same DoS as unbounded seed retries.
-        for _ in 0..(1 << 24) {
+        // Backtracking draws from the same shared budget: an unbounded
+        // loop here is the same DoS as unbounded seed retries.
+        while *budget > 0 {
+            *budget -= 1;
             ys = f(ys, c);
             g = gcd(x.abs_diff(ys), pq);
             if g > 1 {
@@ -90,7 +168,9 @@ fn pollard_brent(pq: u64, seed: u64) -> Option<u64> {
             }
         }
     }
-    if g == pq { None } else { Some(g) }
+    // Only a proper factor satisfies the contract; an exhausted
+    // backtrack can leave g == 1, which is not a factor.
+    if g > 1 && g < pq { Some(g) } else { None }
 }
 
 /// Computes `base^exponent mod modulus` on big-endian byte strings, returning
@@ -148,6 +228,30 @@ mod tests {
         assert_eq!(decompose(1), None);
         assert_eq!(decompose(3), None);
         assert_eq!(decompose(999_999_937), None);
+    }
+
+    #[test]
+    fn decompose_rejects_prime_near_u64_max_without_burning_the_budget() {
+        // Issue #23 / Codex P1: 2^64 - 59 is prime and fits the 8-byte
+        // resPQ length check. Before the Miller-Rabin rejection and the
+        // shared work budget, every one of the 64 seeds ran its own
+        // 2^24 Brent bound on it, on the order of billions of modular
+        // multiplications inside the auth handshake; this call did not
+        // finish in test time. It must now return None immediately.
+        assert_eq!(decompose(u64::MAX - 58), None);
+        assert!(is_prime(u64::MAX - 58));
+        assert!(!is_prime(1_229_739_323u64 * 1_402_015_859));
+    }
+
+    #[test]
+    fn decompose_never_returns_a_non_factor() {
+        // Exhausted backtracking used to be able to return Some(1).
+        // Whatever decompose returns must be a proper factor.
+        for pq in [9u64, 15, 21, 25, 27, 49, 121, 999_999_937 * 999_999_929] {
+            if let Some(factor) = decompose(pq) {
+                assert!(factor > 1 && factor < pq && pq % factor == 0, "pq={pq}");
+            }
+        }
     }
 
     #[test]
