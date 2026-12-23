@@ -44,6 +44,11 @@ impl Dispatcher {
 
     /// Adds a handler to a group (default group in Kurigram is 0). Returns
     /// the handler's stable id, for later removal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the monotonic handler id space is exhausted, rather
+    /// than reusing an id a stale removal could still hold.
     pub fn add_handler(&mut self, handler: Handler, group: i32) -> HandlerId {
         let id = HandlerId(self.next_id);
         self.next_id = self
