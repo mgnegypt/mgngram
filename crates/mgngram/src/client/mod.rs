@@ -5842,16 +5842,78 @@ mod tests {
         client
             .set_difference_fetcher(Arc::new(FailingFetcher))
             .await;
-        assert!(matches!(
-            client
-                .process_updates_body(&message_container(105, 2, "fifth"))
-                .await,
-            Err(ClientError::ConnectionState(_))
-        ));
+        // A failed fetch is retryable work, not a lost request: the
+        // outcome reports it unfinished so recovery re-issues it.
+        let outcome = client
+            .process_updates_body(&message_container(105, 2, "fifth"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.incomplete_recovery,
+            vec![DifferenceRequest::Common {
+                pts: 101,
+                qts: -1,
+                date: 1_700_000_000,
+            }]
+        );
         let storage = client.inner.storage.lock().await;
         assert_eq!(
             storage.get_update_states(Some(&[0])).unwrap()[0].pts,
             Some(101)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_cursorless_channel_fetch_is_reissued_by_resume() {
+        // CodeRabbit's deferred #26 finding: a channel with no stored
+        // cursor is invisible to recover_gaps' stored-state scan, so
+        // resume must re-issue the exact failed request.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        let body = updates_container(
+            vec![Update::UpdateChannelTooLong {
+                channel_id: 55,
+                pts: None,
+                last_msg_id: None,
+                last_msg_date: None,
+            }],
+            1,
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        assert_eq!(
+            outcome.incomplete_recovery,
+            vec![DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: ZERO_CHANNEL_ID - 55,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client.resume_incomplete_recovery(outcome).await;
+        assert!(resumed.incomplete_recovery.is_empty());
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
         );
     }
 

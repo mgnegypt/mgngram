@@ -421,6 +421,48 @@ mod tests {
     }
 
     #[test]
+    fn panicking_disconnect_handler_is_isolated_and_routed_to_error() {
+        // Issue #26 item 7: a panicking Disconnect handler must not
+        // kill the updates pump before reconnect is scheduled.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Disconnect, |_| panic!("disconnect boom")),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("error".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        dispatcher.dispatch_lifecycle(HandlerKind::Disconnect);
+        assert_eq!(*log.lock().unwrap(), vec!["error".to_string()]);
+    }
+
+    #[test]
+    fn panicking_error_handler_does_not_stop_later_error_handlers() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, |_| panic!("error boom")),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("second".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        dispatcher.dispatch_error(&Event::Lifecycle);
+        assert_eq!(*log.lock().unwrap(), vec!["second".to_string()]);
+    }
+
+    #[test]
     fn any_handler_runs_once_across_groups() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut dispatcher = Dispatcher::new();
