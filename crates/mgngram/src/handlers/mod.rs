@@ -691,7 +691,7 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             let old = chat_participant_facts(prev_participant.as_deref());
             let new = chat_participant_facts(new_participant.as_deref());
             Some(ChatMemberView {
-                chat_id: -*chat_id,
+                chat_id: chat_id.saturating_neg(),
                 user_id: *user_id,
                 actor_id: *actor_id,
                 date: *date,
@@ -723,7 +723,7 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             let old = channel_participant_facts(prev_participant.as_deref());
             let new = channel_participant_facts(new_participant.as_deref());
             Some(ChatMemberView {
-                chat_id: crate::storage::ZERO_CHANNEL_ID - channel_id,
+                chat_id: crate::storage::ZERO_CHANNEL_ID.saturating_sub(*channel_id),
                 user_id: *user_id,
                 actor_id: *actor_id,
                 date: *date,

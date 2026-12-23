@@ -56,7 +56,11 @@ fn channel_of(update: &Update) -> i64 {
     // Every variant carrying a channel_id field, plus the channel message
     // variants whose channel lives in the message peer. This list is
     // exhaustive against the TL schema: a channel update missing here would
-    // silently land on the common stream.
+    // silently land on the common stream. The one deliberate exception is
+    // UpdateChannelParticipant: it carries qts, a global common-stream
+    // counter, so it rides stream 0 even though it names a channel;
+    // getChannelDifference never advances qts and the held update would
+    // be dropped after the difference rounds.
     match update {
         Update::UpdateNewChannelMessage { message, .. }
         | Update::UpdateEditChannelMessage { message, .. } => message_channel(message),
@@ -74,7 +78,6 @@ fn channel_of(update: &Update) -> i64 {
         | Update::UpdateReadChannelDiscussionOutbox { channel_id, .. }
         | Update::UpdateChannelUserTyping { channel_id, .. }
         | Update::UpdatePinnedChannelMessages { channel_id, .. }
-        | Update::UpdateChannelParticipant { channel_id, .. }
         | Update::UpdateChannelViewForumAsMessages { channel_id, .. }
         | Update::UpdateReadMonoForumInbox { channel_id, .. }
         | Update::UpdateReadMonoForumOutbox { channel_id, .. }
@@ -489,14 +492,14 @@ impl StreamState {
         if let Some(qts) = update.qts {
             match self.state.qts {
                 Some(have) if qts <= have => return GapCheck::Duplicate,
-                Some(have) if qts > have + 1 => {
+                Some(have) if qts > have.saturating_add(1) => {
                     return GapCheck::Gap { have, got: qts };
                 }
                 _ => {}
             }
         }
         if let Some(pts) = update.pts {
-            let expected_start = pts - update.pts_count;
+            let expected_start = pts.saturating_sub(update.pts_count);
             match self.state.pts {
                 // A zero-count update ending exactly at the stored pts
                 // is contiguous, not a duplicate: it moves nothing.
@@ -539,7 +542,7 @@ impl StreamState {
         }
         match self.state.seq {
             Some(have) if seq <= have => GapCheck::Duplicate,
-            Some(have) if seq_start > have + 1 => GapCheck::Gap { have, got: seq },
+            Some(have) if seq_start > have.saturating_add(1) => GapCheck::Gap { have, got: seq },
             _ => {
                 self.state.seq = Some(seq);
                 // The container date is monotonic: a sequenced

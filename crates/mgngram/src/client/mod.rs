@@ -666,7 +666,7 @@ fn stream_id(channel_id: i64) -> i64 {
     if channel_id == 0 {
         0
     } else {
-        ZERO_CHANNEL_ID - channel_id
+        ZERO_CHANNEL_ID.saturating_sub(channel_id)
     }
 }
 
@@ -1504,6 +1504,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             let id = stream_id(incoming.channel_id);
             let stream = load_stream(&mut streams, &*storage, id)?;
             let before = stream.state;
+            let channel_too_long = channel_too_long_request(&incoming, &before);
             match stream.apply(&incoming) {
                 GapCheck::Applied => {
                     // Persist before dispatch (Kurigram's order).
@@ -1514,6 +1515,11 @@ impl<S: Storage + Send + 'static> Client<S> {
                     }
                     if id == 0 {
                         common_touched = true;
+                    }
+                    if let Some(request) = channel_too_long
+                        && !requests.contains(&request)
+                    {
+                        requests.push(request);
                     }
                     self.dispatch_accepted_update(&mut dispatcher, incoming.update, &mut outcome)
                         .await;
@@ -1722,7 +1728,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 }
             } else if state.id < ZERO_CHANNEL_ID {
                 DifferenceRequest::Channel {
-                    channel_id: ZERO_CHANNEL_ID - state.id,
+                    channel_id: ZERO_CHANNEL_ID.saturating_sub(state.id),
                     pts,
                 }
             } else {
@@ -2453,6 +2459,23 @@ fn max_date(have: Option<i32>, date: Option<i32>) -> Option<i32> {
     }
 }
 
+/// The channel difference an `UpdateChannelTooLong` signal needs
+/// when the gap path cannot see it: with a pts ahead of the stored
+/// cursor the gap fetches, but with no pts, or no stored cursor to
+/// compare against, the signal applied silently and the missed
+/// channel updates were lost.
+fn channel_too_long_request(
+    incoming: &IncomingUpdate,
+    before: &UpdateState,
+) -> Option<DifferenceRequest> {
+    (matches!(incoming.update, TlUpdate::UpdateChannelTooLong { .. })
+        && (incoming.pts.is_none() || before.pts.is_none()))
+    .then_some(DifferenceRequest::Channel {
+        channel_id: incoming.channel_id,
+        pts: before.pts.unwrap_or(0),
+    })
+}
+
 fn gap_difference_request(
     channel_id: i64,
     before: &UpdateState,
@@ -2634,7 +2657,7 @@ fn legacy_member_change(update: &TlUpdate) -> Option<LegacyMemberChange> {
             date,
             version,
         } => LegacyMemberChange {
-            chat_id: -*chat_id,
+            chat_id: chat_id.saturating_neg(),
             user_id: *user_id,
             actor_id: Some(*inviter_id),
             date: Some(*date),
@@ -2648,7 +2671,7 @@ fn legacy_member_change(update: &TlUpdate) -> Option<LegacyMemberChange> {
             user_id,
             version,
         } => LegacyMemberChange {
-            chat_id: -*chat_id,
+            chat_id: chat_id.saturating_neg(),
             user_id: *user_id,
             actor_id: None,
             date: None,
@@ -2663,7 +2686,7 @@ fn legacy_member_change(update: &TlUpdate) -> Option<LegacyMemberChange> {
             is_admin,
             version,
         } => LegacyMemberChange {
-            chat_id: -*chat_id,
+            chat_id: chat_id.saturating_neg(),
             user_id: *user_id,
             actor_id: None,
             date: None,
@@ -2678,7 +2701,7 @@ fn legacy_member_change(update: &TlUpdate) -> Option<LegacyMemberChange> {
             version,
             ..
         } => LegacyMemberChange {
-            chat_id: -*chat_id,
+            chat_id: chat_id.saturating_neg(),
             user_id: *user_id,
             actor_id: None,
             date: None,
@@ -2766,7 +2789,7 @@ fn apply_chat_participants_update(
                     )
                 })
             });
-            (-*chat_id, Some(*version), self_admin)
+            (chat_id.saturating_neg(), Some(*version), self_admin)
         }
         P::ChatParticipantsForbidden {
             chat_id,
@@ -2781,7 +2804,7 @@ fn apply_chat_participants_update(
             // The forbidden form carries no version; forbidden proves
             // the account no longer administers the chat, so its
             // admin fact is cleared without a version guard.
-            (-*chat_id, None, self_admin)
+            (chat_id.saturating_neg(), None, self_admin)
         }
     };
     let scopes = vec![MemberCacheScope::Rank, MemberCacheScope::Mute];
@@ -2904,14 +2927,19 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
             admin_rights,
             ..
         } => {
-            note_admin(dispatcher, -*id, *creator || admin_rights.is_some(), *left);
-            Some(group_record(-*id))
+            note_admin(
+                dispatcher,
+                id.saturating_neg(),
+                *creator || admin_rights.is_some(),
+                *left,
+            );
+            Some(group_record(id.saturating_neg()))
         }
         Chat::ChatForbidden { id, .. } => {
             // A forbidden chat proves the account no longer administers
             // it; the stale admin fact must not survive the container.
-            note_admin(dispatcher, -*id, false, true);
-            Some(group_record(-*id))
+            note_admin(dispatcher, id.saturating_neg(), false, true);
+            Some(group_record(id.saturating_neg()))
         }
         Chat::Channel { .. } => return channel_peer_record(dispatcher, chat),
         Chat::ChannelForbidden {
@@ -2920,9 +2948,9 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
             access_hash,
             ..
         } => {
-            note_admin(dispatcher, ZERO_CHANNEL_ID - id, false, true);
+            note_admin(dispatcher, ZERO_CHANNEL_ID.saturating_sub(*id), false, true);
             Some(PeerRecord {
-                id: ZERO_CHANNEL_ID - id,
+                id: ZERO_CHANNEL_ID.saturating_sub(*id),
                 access_hash: *access_hash,
                 peer_type: if *broadcast { "channel" } else { "supergroup" }.to_owned(),
                 phone_number: None,
@@ -2941,7 +2969,7 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
             if *min {
                 return (None, true);
             }
-            let peer_id = ZERO_CHANNEL_ID - id;
+            let peer_id = ZERO_CHANNEL_ID.saturating_sub(*id);
             note_admin(
                 dispatcher,
                 peer_id,
@@ -2959,9 +2987,9 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
         Chat::CommunityForbidden {
             id, access_hash, ..
         } => {
-            note_admin(dispatcher, ZERO_CHANNEL_ID - id, false, true);
+            note_admin(dispatcher, ZERO_CHANNEL_ID.saturating_sub(*id), false, true);
             Some(PeerRecord {
-                id: ZERO_CHANNEL_ID - id,
+                id: ZERO_CHANNEL_ID.saturating_sub(*id),
                 access_hash: access_hash.unwrap_or(0),
                 peer_type: "community".to_owned(),
                 phone_number: None,
@@ -2995,7 +3023,7 @@ fn channel_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<Peer
     if *min {
         return (None, true);
     }
-    let peer_id = ZERO_CHANNEL_ID - id;
+    let peer_id = ZERO_CHANNEL_ID.saturating_sub(*id);
     // Kurigram's order: direct, channel, forum, supergroup.
     let peer_type = if *monoforum {
         "direct"
@@ -3128,8 +3156,10 @@ fn common_difference_step(
                 users: Vec::new(),
                 chats: Vec::new(),
             }],
-            // Kurigram adopts the new pts and fetches again from it.
-            next: Some((pts, confirmed_qts, start_date)),
+            // Kurigram adopts the new pts and fetches again from it;
+            // at or behind the start that fetch made no progress and
+            // repeating it only burns redundant RPCs.
+            next: (pts > start_pts).then_some((pts, confirmed_qts, start_date)),
         },
         updates_types::Difference::Difference {
             new_messages,
@@ -3169,8 +3199,9 @@ fn common_difference_step(
                     users,
                     chats,
                 )],
-                // No progress: Kurigram breaks instead of looping.
-                next: (pts != start_pts).then_some((pts, qts, date)),
+                // No progress on either counter: Kurigram breaks
+                // instead of looping. A qts-only slice still advanced.
+                next: (pts > start_pts || qts > confirmed_qts).then_some((pts, qts, date)),
             }
         }
     }
@@ -3222,7 +3253,6 @@ fn channel_difference_step(
     channel_id: i64,
     start_pts: i32,
 ) -> Result<ChannelDifferenceStep, ClientError> {
-    let _ = start_pts;
     let id = stream_id(channel_id);
     match diff {
         updates_types::ChannelDifference::ChannelDifferenceEmpty { pts, .. } => {
@@ -3269,8 +3299,9 @@ fn channel_difference_step(
                     chats,
                     true,
                 )],
-                // Kurigram adopts the dialog pts and fetches again.
-                next_pts: Some(pts),
+                // Kurigram adopts the dialog pts and fetches again,
+                // unless it made no progress past the request.
+                next_pts: (pts > start_pts).then_some(pts),
             })
         }
         updates_types::ChannelDifference::ChannelDifference {
@@ -3295,7 +3326,7 @@ fn channel_difference_step(
                 chats,
                 true,
             )],
-            next_pts: (!r#final).then_some(pts),
+            next_pts: (!r#final && pts > start_pts).then_some(pts),
         }),
     }
 }
@@ -3423,7 +3454,7 @@ impl<S: Storage + Send + 'static> LiveDifferenceFetcher<S> {
         mut pts: i32,
     ) -> Result<Vec<DifferenceBatch>, ClientError> {
         let client = self.client()?;
-        let peer_id = ZERO_CHANNEL_ID - channel_id;
+        let peer_id = ZERO_CHANNEL_ID.saturating_sub(channel_id);
         let access_hash = {
             let storage = client.inner.storage.lock().await;
             storage

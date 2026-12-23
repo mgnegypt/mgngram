@@ -144,6 +144,11 @@
   بـ TL/file_id في PR رقم 29: حد عمق recursion، ورفض عناصر vector
   صفرية البايت، وحد RLE وإدخال في file_id، وحواف bytes وschema
   وcodegen، باختبارات regression فشلت قبل الإصلاح ونجحت بعده.
+  دفعة رقم 26 جزء 1 في PR رقم 30: توجيه qts بتاع
+  UpdateChannelParticipant للـ stream صفر، وUpdateChannelTooLong
+  من غير pts بيطلب channel difference، وفحوص تقدم الـ difference،
+  وحساب مشبع للعدادات ومعرفات الـ peers غير الموثوقة، باختبارات
+  regression فشلت قبل الإصلاح ونجحت بعده.
 
 ## المرحلة 6: الـ methods على دفعات
 
