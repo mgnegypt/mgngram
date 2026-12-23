@@ -1208,7 +1208,7 @@ impl<S: Storage + Send + 'static> Client<S> {
             // outcome is consumed, not dropped: unfinished requests
             // resume here and stay client-owned if they still fail.
             let outcome = self.recover_gaps(None).await?;
-            self.resume_incomplete_recovery(outcome).await;
+            self.resume_incomplete_recovery(outcome).await?;
         }
         Ok(())
     }
@@ -2500,14 +2500,30 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// client-owned leftover joins whatever the caller's outcome
     /// carries, so a dropped outcome loses nothing; whatever is
     /// still unfinished at the bound stays reported in the returned
-    /// outcome and back in client-owned state for the next
-    /// container or reconnect.
-    async fn resume_incomplete_recovery(&self, mut outcome: UpdatesOutcome) -> UpdatesOutcome {
-        let mut merged = std::mem::take(&mut *self.inner.incomplete_recovery.lock().await);
+    /// outcome and in client-owned state for the next container or
+    /// reconnect. The client-owned copy is only cloned, never
+    /// taken, until a pass completes it: aborting the pump
+    /// mid-fetch cannot drop the only copy of a cursorless request.
+    ///
+    /// # Errors
+    /// The fetch error when a pass fails terminally (a terminal
+    /// auth failure, a batch that cannot apply); the unfinished
+    /// requests stay retained either way. Retryable fetch failures
+    /// report through the outcome instead.
+    async fn resume_incomplete_recovery(
+        &self,
+        mut outcome: UpdatesOutcome,
+    ) -> Result<UpdatesOutcome, ClientError> {
+        let mut merged = self.inner.incomplete_recovery.lock().await.clone();
         merge_difference_requests(
             &mut merged,
             std::mem::take(&mut outcome.incomplete_recovery),
         );
+        // The snapshot this resume took responsibility for: entries
+        // whose stream finishes leave client-owned state at the
+        // end, even when reconciliation fetched from a newer
+        // confirmed cursor than the captured one.
+        let snapshot = merged.clone();
         outcome.incomplete_recovery = merged;
         for _ in 0..MAX_DIFFERENCE_ROUNDS {
             if outcome.incomplete_recovery.is_empty() || *self.inner.stopping.lock().await {
@@ -2519,17 +2535,24 @@ impl<S: Storage + Send + 'static> Client<S> {
             // reconciles them with confirmed state under the gate.
             let requests = std::mem::take(&mut outcome.incomplete_recovery);
             let _gate = self.inner.updates_gate.lock().await;
-            if self
-                .fetch_requests_locked(requests, &mut outcome)
-                .await
-                .is_err()
-            {
-                break;
+            if let Err(error) = self.fetch_requests_locked(requests, &mut outcome).await {
+                self.remember_incomplete_recovery(&outcome.incomplete_recovery)
+                    .await;
+                return Err(error);
             }
         }
         self.remember_incomplete_recovery(&outcome.incomplete_recovery)
             .await;
-        outcome
+        {
+            let mut held = self.inner.incomplete_recovery.lock().await;
+            held.retain(|request| {
+                !snapshot.contains(request)
+                    || outcome.incomplete_recovery.iter().any(|open| {
+                        difference_request_stream(open) == difference_request_stream(request)
+                    })
+            });
+        }
+        Ok(outcome)
     }
 
     fn spawn_updates_pump(
@@ -2550,7 +2573,10 @@ impl<S: Storage + Send + 'static> Client<S> {
                     // bound, or a client-owned leftover from an
                     // earlier pass) is re-issued here in bounded
                     // passes, not left for unrelated live traffic.
-                    client.resume_incomplete_recovery(outcome).await;
+                    // A terminal failure here stays retained
+                    // client-side; the disconnect/reconnect path
+                    // owns the terminal state transition.
+                    let _ = client.resume_incomplete_recovery(outcome).await;
                 }
             }
             // The session's receive loop ended: a dropped transport.
@@ -2611,7 +2637,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                     // Recovery that stopped at its round bound
                     // resumes here, bounded, instead of waiting for
                     // unrelated live traffic to notice the gap.
-                    reconnect_client
+                    let _ = reconnect_client
                         .resume_incomplete_recovery(outcome.recovered)
                         .await;
                 }
@@ -6437,7 +6463,7 @@ mod tests {
                 requests: Arc::clone(&requests),
             }))
             .await;
-        let resumed = client.resume_incomplete_recovery(outcome).await;
+        let resumed = client.resume_incomplete_recovery(outcome).await.unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
@@ -6533,7 +6559,7 @@ mod tests {
                 requests: Arc::clone(&resumed_requests),
             }))
             .await;
-        let resumed = client.resume_incomplete_recovery(outcome).await;
+        let resumed = client.resume_incomplete_recovery(outcome).await.unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             resumed_requests.lock().unwrap().as_slice(),
@@ -6619,7 +6645,8 @@ mod tests {
             .await;
         let resumed = client
             .resume_incomplete_recovery(UpdatesOutcome::default())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
@@ -6667,7 +6694,8 @@ mod tests {
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         let resumed = client
             .resume_incomplete_recovery(UpdatesOutcome::default())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(requests.lock().unwrap().len(), 2);
         assert_eq!(stored_common(&client).await.pts, Some(102));
@@ -6741,7 +6769,7 @@ mod tests {
                 requests: Arc::clone(&requests),
             }))
             .await;
-        let resumed = client.resume_incomplete_recovery(outcome).await;
+        let resumed = client.resume_incomplete_recovery(outcome).await.unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
@@ -6774,7 +6802,7 @@ mod tests {
             1,
         );
         let outcome = client.process_updates_body(&body).await.unwrap();
-        let outcome = client.resume_incomplete_recovery(outcome).await;
+        let outcome = client.resume_incomplete_recovery(outcome).await.unwrap();
         assert_eq!(
             outcome.incomplete_recovery,
             vec![DifferenceRequest::Channel {
@@ -6801,7 +6829,8 @@ mod tests {
             .await;
         let resumed = client
             .resume_incomplete_recovery(UpdatesOutcome::default())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
@@ -6818,9 +6847,7 @@ mod tests {
 
     impl DifferenceFetcher for RetryableThenTerminalFetcher {
         fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
-            let call = self
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move {
                 if call == 0 {
                     Err(ClientError::ConnectionState("difference fetch failed"))
@@ -6965,7 +6992,8 @@ mod tests {
             .await;
         let resumed = client
             .resume_incomplete_recovery(UpdatesOutcome::default())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
@@ -6996,7 +7024,7 @@ mod tests {
             1,
         );
         let outcome = client.process_updates_body(&body).await.unwrap();
-        drop(client.resume_incomplete_recovery(outcome).await);
+        drop(client.resume_incomplete_recovery(outcome).await.unwrap());
         let requests = Arc::new(StdMutex::new(Vec::new()));
         client
             .set_difference_fetcher(Arc::new(RecordedFetcher {
@@ -8048,7 +8076,7 @@ mod tests {
         assert_eq!(outcome.incomplete_recovery.len(), 1);
         assert_eq!(seen.lock().unwrap().as_slice(), ["before drop"]);
         // The pump's resume passes finish it with no live traffic.
-        let resumed = client.resume_incomplete_recovery(outcome).await;
+        let resumed = client.resume_incomplete_recovery(outcome).await.unwrap();
         assert_eq!(resumed.incomplete_recovery.len(), 0);
         assert_eq!(seen.lock().unwrap().as_slice(), ["before drop", "missed"]);
     }
