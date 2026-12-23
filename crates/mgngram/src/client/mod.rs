@@ -1457,50 +1457,31 @@ impl<S: Storage + Send + 'static> Client<S> {
         let mut streams = self.inner.streams.lock().await;
         let mut storage = self.inner.storage.lock().await;
         let mut dispatcher = self.inner.dispatcher.lock().await;
-        // Container seq gates the batch; kept only when it applies
-        // cleanly, so held updates are not dropped on redelivery. The
-        // gate runs before peer caching: a duplicate container's chats
-        // predate later changes and must not flip filter facts back.
-        let saved_seq_date = {
-            let stream = load_stream(&mut streams, &*storage, 0)?;
-            (stream.state.seq, stream.state.date)
-        };
-        // The container date is staged separately: per-update writes
-        // and gap requests keep the confirmed pre-batch date, and
-        // finalization persists the staged date once the outcome is
-        // known. Dropping short-form dates stored pts with date=None
-        // and restart recovery sent date=0 (DATE_EMPTY live).
-        let staged_date = max_date(saved_seq_date.1, date);
-        if let Some(early) = seq_gate(
+        let (saved_seq_date, staged_date, early) = container_seq_gate(
             &mut streams,
-            &*storage,
+            &mut *storage,
             seq_start,
             seq,
             date,
             updates.len(),
             whole_body,
             &mut outcome,
-        )? {
-            // Duplicate or seq-gapped: seq/pts stay unmoved, but the
-            // container date still lands for restart recovery.
-            persist_staged_date(
-                &mut streams,
-                &mut *storage,
-                saved_seq_date.1,
-                saved_seq_date.1.or(staged_date),
-            )?;
+        )?;
+        if let Some(early) = early {
             return Ok(early);
-        }
-        // Undo seq_gate's staged date; finalization persists it.
-        if let Some(stream) = streams.get_mut(&0) {
-            stream.state.date = saved_seq_date.1;
         }
         Self::cache_container_peers(&mut *storage, &mut dispatcher, &users, &chats, &mut outcome);
 
         let mut held: Vec<Pending> = Vec::new();
         let mut requests: Vec<DifferenceRequest> = Vec::new();
+        let mut recovering_channels: Vec<i64> = Vec::new();
         let mut common_touched = false;
         for incoming in updates {
+            let Some(incoming) =
+                hold_recovering(incoming, &recovering_channels, &mut held, &mut outcome)
+            else {
+                continue;
+            };
             let id = stream_id(incoming.channel_id);
             let stream = load_stream(&mut streams, &*storage, id)?;
             let before = stream.state;
@@ -1516,11 +1497,12 @@ impl<S: Storage + Send + 'static> Client<S> {
                     if id == 0 {
                         common_touched = true;
                     }
-                    if let Some(request) = channel_too_long
-                        && !requests.contains(&request)
-                    {
-                        requests.push(request);
-                    }
+                    queue_too_long_recovery(
+                        channel_too_long,
+                        incoming.channel_id,
+                        &mut recovering_channels,
+                        &mut requests,
+                    );
                     self.dispatch_accepted_update(&mut dispatcher, incoming.update, &mut outcome)
                         .await;
                 }
@@ -1528,9 +1510,8 @@ impl<S: Storage + Send + 'static> Client<S> {
                 GapCheck::Gap { have, got } => {
                     outcome.gaps.push((id, have, got));
                     let request = gap_difference_request(incoming.channel_id, &before, staged_date);
-                    if !requests.contains(&request) {
-                        requests.push(request);
-                    }
+                    push_request(&mut requests, request);
+                    mark_gap_recovery(&incoming, &mut recovering_channels);
                     held.push(Pending::Update(incoming));
                 }
             }
@@ -2476,6 +2457,57 @@ fn channel_too_long_request(
     })
 }
 
+/// Holds an update whose channel difference is already requested
+/// in this container: the difference overlaps it, and dispatching
+/// both copies would break at-most-once delivery. It retries
+/// against the recovered cursor; a repeated signal is a duplicate.
+/// Returns the update when it may proceed now.
+fn hold_recovering(
+    incoming: IncomingUpdate,
+    recovering: &[i64],
+    held: &mut Vec<Pending>,
+    outcome: &mut UpdatesOutcome,
+) -> Option<IncomingUpdate> {
+    if !recovering.contains(&incoming.channel_id) {
+        return Some(incoming);
+    }
+    if matches!(incoming.update, TlUpdate::UpdateChannelTooLong { .. }) {
+        outcome.duplicates += 1;
+    } else {
+        held.push(Pending::Update(incoming));
+    }
+    None
+}
+
+/// Queues an explicit too-long difference and marks the channel
+/// recovering so its later updates in this container hold.
+fn queue_too_long_recovery(
+    request: Option<DifferenceRequest>,
+    channel_id: i64,
+    recovering: &mut Vec<i64>,
+    requests: &mut Vec<DifferenceRequest>,
+) {
+    if let Some(request) = request {
+        recovering.push(channel_id);
+        push_request(requests, request);
+    }
+}
+
+/// Marks a gapped too-long signal's channel recovering, so its
+/// later updates in this container hold for the same difference.
+fn mark_gap_recovery(incoming: &IncomingUpdate, recovering: &mut Vec<i64>) {
+    if matches!(incoming.update, TlUpdate::UpdateChannelTooLong { .. }) {
+        recovering.push(incoming.channel_id);
+    }
+}
+
+/// Queues a difference request once per container pass.
+fn push_request(requests: &mut Vec<DifferenceRequest>, request: DifferenceRequest) {
+    if !requests.contains(&request) {
+        requests.push(request);
+    }
+}
+
 fn gap_difference_request(
     channel_id: i64,
     before: &UpdateState,
@@ -3119,6 +3151,9 @@ fn peer_usernames(
 struct DifferenceStep {
     batches: Vec<DifferenceBatch>,
     next: Option<(i32, i32, i32)>,
+    /// The answer made no progress while more was expected: the
+    /// fetch stops, but recovery is unfinished, never complete.
+    stalled: bool,
 }
 
 /// Converts an `updates.Difference` answer, mirroring Kurigram's
@@ -3144,6 +3179,7 @@ fn common_difference_step(
                 chats: Vec::new(),
             }],
             next: None,
+            stalled: false,
         },
         updates_types::Difference::DifferenceTooLong { pts } => DifferenceStep {
             batches: vec![DifferenceBatch::Advance {
@@ -3160,6 +3196,7 @@ fn common_difference_step(
             // at or behind the start that fetch made no progress and
             // repeating it only burns redundant RPCs.
             next: (pts > start_pts).then_some((pts, confirmed_qts, start_date)),
+            stalled: pts <= start_pts,
         },
         updates_types::Difference::Difference {
             new_messages,
@@ -3179,6 +3216,7 @@ fn common_difference_step(
                 chats,
             )],
             next: None,
+            stalled: false,
         },
         updates_types::Difference::DifferenceSlice {
             new_messages,
@@ -3202,6 +3240,7 @@ fn common_difference_step(
                 // No progress on either counter: Kurigram breaks
                 // instead of looping. A qts-only slice still advanced.
                 next: (pts > start_pts || qts > confirmed_qts).then_some((pts, qts, date)),
+                stalled: pts <= start_pts && qts <= confirmed_qts,
             }
         }
     }
@@ -3245,6 +3284,9 @@ fn common_difference_batch(
 struct ChannelDifferenceStep {
     batches: Vec<DifferenceBatch>,
     next_pts: Option<i32>,
+    /// The answer made no progress while more was expected: the
+    /// fetch stops, but recovery is unfinished, never complete.
+    stalled: bool,
 }
 
 /// Converts an `updates.ChannelDifference` answer for `channel_id`.
@@ -3268,6 +3310,7 @@ fn channel_difference_step(
                     chats: Vec::new(),
                 }],
                 next_pts: None,
+                stalled: false,
             })
         }
         updates_types::ChannelDifference::ChannelDifferenceTooLong {
@@ -3302,6 +3345,7 @@ fn channel_difference_step(
                 // Kurigram adopts the dialog pts and fetches again,
                 // unless it made no progress past the request.
                 next_pts: (pts > start_pts).then_some(pts),
+                stalled: pts <= start_pts,
             })
         }
         updates_types::ChannelDifference::ChannelDifference {
@@ -3327,6 +3371,7 @@ fn channel_difference_step(
                 true,
             )],
             next_pts: (!r#final && pts > start_pts).then_some(pts),
+            stalled: !r#final && pts <= start_pts,
         }),
     }
 }
@@ -3431,13 +3476,17 @@ impl<S: Storage + Send + 'static> LiveDifferenceFetcher<S> {
             };
             let step = common_difference_step(diff, (pts, qts, date));
             batches.extend(step.batches);
-            match step.next {
-                Some((p, q, d)) => {
-                    pts = p;
-                    qts = q;
-                    date = d;
+            if let Some((p, q, d)) = step.next {
+                pts = p;
+                qts = q;
+                date = d;
+            } else {
+                if step.stalled {
+                    batches.push(DifferenceBatch::Continue {
+                        request: DifferenceRequest::Common { pts, qts, date },
+                    });
                 }
-                None => return Ok(batches),
+                return Ok(batches);
             }
         }
         // Slice bound reached with more to come: hand the confirmed
@@ -3505,9 +3554,15 @@ impl<S: Storage + Send + 'static> LiveDifferenceFetcher<S> {
             };
             let step = channel_difference_step(diff, channel_id, pts)?;
             batches.extend(step.batches);
-            match step.next_pts {
-                Some(next_pts) => pts = next_pts,
-                None => return Ok(batches),
+            if let Some(next_pts) = step.next_pts {
+                pts = next_pts;
+            } else {
+                if step.stalled {
+                    batches.push(DifferenceBatch::Continue {
+                        request: DifferenceRequest::Channel { channel_id, pts },
+                    });
+                }
+                return Ok(batches);
             }
         }
         batches.push(DifferenceBatch::Continue {
@@ -3637,6 +3692,68 @@ fn dispatch_isolated(
             dispatcher.dispatch_error(&crate::handlers::Event::Lifecycle);
         }
     }
+}
+
+/// Saved seq/date, staged date, and an early outcome when the
+/// container is a duplicate or seq-gapped.
+type ContainerSeqGate = (
+    (Option<i32>, Option<i32>),
+    Option<i32>,
+    Option<PendingOutcome>,
+);
+
+/// Container seq gates the batch; kept only when it applies
+/// cleanly, so held updates are not dropped on redelivery. The
+/// gate runs before peer caching: a duplicate container's chats
+/// predate later changes and must not flip filter facts back.
+/// The container date is staged separately: per-update writes and
+/// gap requests keep the confirmed pre-batch date, and
+/// finalization persists the staged date once the outcome is
+/// known. Dropping short-form dates stored pts with date=None and
+/// restart recovery sent `date=0` (`DATE_EMPTY` live). Returns the
+/// saved seq/date, the staged date, and an early outcome when the
+/// container is a duplicate or seq-gapped.
+#[allow(clippy::too_many_arguments)]
+fn container_seq_gate<S: Storage>(
+    streams: &mut HashMap<i64, StreamState>,
+    storage: &mut S,
+    seq_start: Option<i32>,
+    seq: Option<i32>,
+    date: Option<i32>,
+    update_count: usize,
+    whole_body: Option<Vec<u8>>,
+    outcome: &mut UpdatesOutcome,
+) -> Result<ContainerSeqGate, ClientError> {
+    let saved_seq_date = {
+        let stream = load_stream(streams, &*storage, 0)?;
+        (stream.state.seq, stream.state.date)
+    };
+    let staged_date = max_date(saved_seq_date.1, date);
+    if let Some(early) = seq_gate(
+        streams,
+        &*storage,
+        seq_start,
+        seq,
+        date,
+        update_count,
+        whole_body,
+        outcome,
+    )? {
+        // Duplicate or seq-gapped: seq/pts stay unmoved, but the
+        // container date still lands for restart recovery.
+        persist_staged_date(
+            streams,
+            storage,
+            saved_seq_date.1,
+            saved_seq_date.1.or(staged_date),
+        )?;
+        return Ok((saved_seq_date, staged_date, Some(early)));
+    }
+    // Undo seq_gate's staged date; finalization persists it.
+    if let Some(stream) = streams.get_mut(&0) {
+        stream.state.date = saved_seq_date.1;
+    }
+    Ok((saved_seq_date, staged_date, None))
 }
 
 /// The container seq gate: `Some` early outcome when the batch is a
@@ -5331,6 +5448,7 @@ mod tests {
             (101, 6, 9),
         );
         assert_eq!(qts_only.next, Some((101, 7, 11)));
+        assert!(!qts_only.stalled);
         // Too-long at or behind the start made no progress: fetching
         // again from the same position loops on redundant RPCs.
         let stuck = common_difference_step(
@@ -5338,6 +5456,7 @@ mod tests {
             (101, 6, 9),
         );
         assert!(stuck.next.is_none());
+        assert!(stuck.stalled);
         // A non-final channel difference that does not advance pts
         // ends the loop the same way.
         let channel_stuck = channel_difference_step(
@@ -5356,6 +5475,7 @@ mod tests {
         )
         .unwrap();
         assert!(channel_stuck.next_pts.is_none());
+        assert!(channel_stuck.stalled);
     }
 
     #[test]
@@ -5401,6 +5521,85 @@ mod tests {
             [DifferenceRequest::Channel {
                 channel_id: 55,
                 pts: 0,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_too_long_holds_later_channel_updates() {
+        // The requested difference overlaps later updates in the same
+        // container: dispatching them live and again from the
+        // difference would break at-most-once delivery.
+        let channel_stream = ZERO_CHANNEL_ID - 55;
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[UpdateState {
+                id: channel_stream,
+                pts: Some(100),
+                ..UpdateState::default()
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        let channel_message = |pts_count: i32| {
+            let mut message = tl_message(101, "overlap");
+            if let TlMessage::Message { peer_id, .. } = &mut *message {
+                **peer_id = Peer::PeerChannel { channel_id: 55 };
+            }
+            TlUpdate::UpdateNewChannelMessage {
+                message,
+                pts: 101,
+                pts_count,
+            }
+        };
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: channel_stream,
+                        pts: Some(101),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![channel_message(0)],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let body = updates_container(
+            vec![
+                TlUpdate::UpdateChannelTooLong {
+                    channel_id: 55,
+                    pts: None,
+                    last_msg_id: None,
+                    last_msg_date: None,
+                },
+                channel_message(1),
+            ],
+            1,
+        );
+        client.process_updates_body(&body).await.unwrap();
+        assert_eq!(seen.lock().unwrap().as_slice(), ["overlap"]);
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 100,
             }]
         );
     }
