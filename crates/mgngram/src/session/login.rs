@@ -211,6 +211,7 @@ fn compute_password_hash(salt1: &[u8], salt2: &[u8], password: &str) -> [u8; 32]
     sha256(&[salt2, &hash3, salt2].concat())
 }
 
+#[must_use]
 fn to_256(value: &BigUint) -> Option<Vec<u8>> {
     let bytes = value.to_bytes_be();
     if bytes.len() > 256 {
@@ -225,6 +226,7 @@ fn to_256(value: &BigUint) -> Option<Vec<u8>> {
 /// Server-supplied SRP parameters are untrusted, so `p` and
 /// `(p - 1) / 2` are both checked before any modular exponentiation
 /// with them (issue #23 item 2).
+#[must_use]
 fn is_probable_prime(n: &BigUint) -> bool {
     let two = BigUint::from(2u8);
     if *n < two {
@@ -236,20 +238,20 @@ fn is_probable_prime(n: &BigUint) -> bool {
         if *n == base {
             return true;
         }
-        if n % &base == BigUint::from(0u8) {
+        if (n % &base).bits() == 0 {
             return false;
         }
     }
     let n_minus_one = n - BigUint::from(1u8);
     let mut d = n_minus_one.clone();
     let mut s = 0u32;
-    while &d % &two == BigUint::from(0u8) {
+    while !d.bit(0) {
         d /= &two;
         s += 1;
     }
     'bases: for base in BASES {
         let mut x = BigUint::from(base).modpow(&d, n);
-        if x == BigUint::from(1u8) || x == n_minus_one {
+        if x.bits() == 1 || x == n_minus_one {
             continue;
         }
         for _ in 1..s {
@@ -269,6 +271,7 @@ fn is_probable_prime(n: &BigUint) -> bool {
 /// order-`(p-1)/2` subgroup), and `srp_B` must satisfy
 /// `0 < B < p`. Returns `(p, g, B padded to 256 bytes)`; the padded
 /// form is what the SRP hashes are computed over.
+#[must_use]
 fn validate_srp_params(
     p_bytes: &[u8],
     g: i32,
@@ -286,14 +289,14 @@ fn validate_srp_params(
         return None;
     }
     let g_value = BigUint::from(u32::try_from(g).ok()?);
-    if g_value.modpow(&q, &p) != BigUint::from(1u8) {
+    if g_value.modpow(&q, &p).bits() != 1 {
         return None;
     }
     if b_bytes.len() > 256 {
         return None;
     }
     let b_value = BigUint::from_bytes_be(b_bytes);
-    if b_value == BigUint::from(0u8) || b_value >= p {
+    if b_value.bits() == 0 || b_value >= p {
         return None;
     }
     Some((p, g_value, to_256(&b_value)?))
