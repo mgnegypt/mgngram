@@ -1229,6 +1229,19 @@ mod tests {
     }
 
     #[test]
+    fn empty_media_is_no_media() {
+        // Issue #26 item 11: MessageMediaEmpty was classified as
+        // MediaKind::Other, making filters::media() true and
+        // filters::text() false for a plain text message.
+        let mut message = plain_message("hi", false);
+        if let TlMessage::Message { media, .. } = &mut message {
+            *media = Some(Box::new(MessageMedia::MessageMediaEmpty));
+        }
+        let view = MessageView::from_tl(&message).unwrap();
+        assert_eq!(view.media, None);
+    }
+
+    #[test]
     fn chat_member_view_distinguishes_restricted_from_banned() {
         use mgngram_tl::generated::types::{ChannelParticipant, ChatBannedRights};
         let rights = |view_messages: bool| ChatBannedRights::ChatBannedRights {

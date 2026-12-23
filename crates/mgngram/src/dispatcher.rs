@@ -562,6 +562,73 @@ mod tests {
     }
 
     #[test]
+    fn remove_handler_by_id_survives_shifts_and_never_reuses_ids() {
+        // Issue #26 item 8: removing by shifting Vec index deleted
+        // the wrong handler (or none) after an earlier removal.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let mut ids = Vec::new();
+        for name in ["first", "second", "third"] {
+            let seen = log.clone();
+            ids.push(dispatcher.add_handler(
+                Handler::message(move |_| {
+                    seen.lock().unwrap().push(name.to_string());
+                    Propagation::Continue
+                }),
+                0,
+            ));
+        }
+        assert!(dispatcher.remove_handler(0, ids[0]));
+        // The third handler shifted to index 1; its id must still
+        // remove exactly it, not fail or remove the second.
+        assert!(dispatcher.remove_handler(0, ids[2]));
+        assert!(!dispatcher.remove_handler(0, ids[2]));
+        assert_eq!(dispatcher.handler_count(), 1);
+        assert_eq!(dispatcher.dispatch_update(message_update("hi", false)), 1);
+        assert_eq!(*log.lock().unwrap(), vec!["second".to_string()]);
+        // A later registration never reuses a removed id, so a stale
+        // id cannot delete a different handler.
+        let seen = log.clone();
+        let new_id = dispatcher.add_handler(
+            Handler::message(move |_| {
+                seen.lock().unwrap().push("fourth".to_string());
+                Propagation::Continue
+            }),
+            0,
+        );
+        assert!(!ids.contains(&new_id));
+        assert!(!dispatcher.remove_handler(1, new_id));
+        assert!(dispatcher.remove_handler(0, new_id));
+    }
+
+    #[test]
+    fn any_handler_does_not_block_lifecycle() {
+        // Issue #26 item 12: HandlerKind::Any matched
+        // Event::Lifecycle and consumed the group, so the real
+        // lifecycle handler in the same group never ran.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Any, move |_| {
+                seen.lock().unwrap().push("any".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, move |_| {
+                seen.lock().unwrap().push("start".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 1);
+        assert_eq!(*log.lock().unwrap(), vec!["start".to_string()]);
+    }
+
+    #[test]
     fn any_handler_runs_once_across_groups() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut dispatcher = Dispatcher::new();
