@@ -637,6 +637,185 @@ mod tests {
         server.abort();
     }
 
+    /// A session against a local listener that accepts and then holds
+    /// the socket open until released, so no reply ever arrives.
+    async fn held_session() -> (Session, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release, released) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _ = released.await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, _updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        (session, release, server)
+    }
+
+    async fn wait_pending(session: &Session, expected: usize) {
+        for _ in 0..10_000 {
+            if session.inner.pending.lock().await.len() == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("pending never reached {expected} entries");
+    }
+
+    #[tokio::test]
+    async fn stopped_session_rejects_send_body_without_registering_pending() {
+        let (session, release, server) = held_session().await;
+        session.stop().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.send_body(vec![1, 0, 0, 0], true, true),
+        )
+        .await
+        .expect("send_body on a stopped session must not hang");
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "stopped session must reject send_body as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ping_timeout_removes_pending_entry() {
+        // The held server never replies, so ping runs into its real
+        // 10 second timeout; the pending entry must not survive it.
+        // invoke_raw waits through the same path.
+        let (session, release, server) = held_session().await;
+        let ping_session = session.clone();
+        let ping = tokio::spawn(async move { ping_session.ping().await });
+        wait_pending(&session, 1).await;
+        assert!(matches!(ping.await.unwrap(), Err(SessionError::Timeout)));
+        assert_eq!(
+            session.inner.pending.lock().await.len(),
+            0,
+            "ping timeout must not leak its pending entry"
+        );
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_sends_keep_msg_id_and_seq_no_in_wire_order() {
+        use tokio::io::AsyncReadExt as _;
+
+        const SENDS: usize = 2;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut tag = [0u8; 1];
+            socket.read_exact(&mut tag).await.unwrap();
+            assert_eq!(tag, [0xef]);
+            let mut packets = Vec::with_capacity(SENDS);
+            for _ in 0..SENDS {
+                let mut first = [0u8; 1];
+                socket.read_exact(&mut first).await.unwrap();
+                let words = if first[0] == 0x7f {
+                    let mut rest = [0u8; 3];
+                    socket.read_exact(&mut rest).await.unwrap();
+                    usize::from(rest[0]) | usize::from(rest[1]) << 8 | usize::from(rest[2]) << 16
+                } else {
+                    usize::from(first[0])
+                };
+                let mut packet = vec![0u8; words * 4];
+                socket.read_exact(&mut packet).await.unwrap();
+                packets.push(packet);
+            }
+            packets
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, _updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+
+        // Hold the pending lock so the first send is delayed between
+        // allocating its (msg_id, seq_no) and registering/sending,
+        // exactly the interleaving a busy scheduler can produce. The
+        // second send must not overtake it on the wire.
+        let pending_guard = session.inner.pending.lock().await;
+        let first_session = session.clone();
+        let first =
+            tokio::spawn(async move { first_session.send_body(vec![0u8; 8], true, true).await });
+        for _ in 0..10_000 {
+            if *session.inner.seq_counter.lock().await == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*session.inner.seq_counter.lock().await, 1);
+        let second_session = session.clone();
+        let second =
+            tokio::spawn(async move { second_session.send_body(vec![0u8; 8], true, false).await });
+        // Let the second send run as far as it can before releasing
+        // the first one.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        drop(pending_guard);
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+
+        let packets = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("server must receive every packet")
+            .unwrap();
+        assert_eq!(packets.len(), SENDS);
+        // Decrypt each outgoing packet the way the server would, and
+        // read the (msg_id, seq_no) pair in wire order.
+        let auth_key = [7u8; 256];
+        let mut previous_msg_id = 0i64;
+        for (index, packet) in packets.iter().enumerate() {
+            let mut msg_key = [0u8; 16];
+            msg_key.copy_from_slice(&packet[8..24]);
+            let (aes_key, aes_iv) = mtproto::kdf(&auth_key, &msg_key, true);
+            let plain =
+                crate::crypto::aes::ige256_decrypt(&packet[24..], &aes_key, &aes_iv).unwrap();
+            let msg_id = i64::from_le_bytes(plain[16..24].try_into().unwrap());
+            let seq_no = i32::from_le_bytes(plain[24..28].try_into().unwrap());
+            assert!(
+                msg_id > previous_msg_id,
+                "wire msg_id {msg_id} at {index} is not after {previous_msg_id}"
+            );
+            assert_eq!(
+                seq_no,
+                i32::try_from(index * 2 + 1).unwrap(),
+                "wire seq_no at {index} is out of order"
+            );
+            previous_msg_id = msg_id;
+        }
+    }
+
     #[test]
     fn inflate_if_packed_roundtrip() {
         let inner = vec![1, 0, 0, 0, 42, 0, 0, 0];
