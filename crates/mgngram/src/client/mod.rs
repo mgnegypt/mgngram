@@ -6150,6 +6150,455 @@ mod tests {
         );
     }
 
+    struct ChannelSelectiveFetcher {
+        fail_channel: i64,
+        requests: Arc<StdMutex<Vec<DifferenceRequest>>>,
+    }
+
+    impl DifferenceFetcher for ChannelSelectiveFetcher {
+        fn fetch(&self, request: DifferenceRequest) -> FetchFuture<'_> {
+            self.requests.lock().unwrap().push(request);
+            let fail_channel = self.fail_channel;
+            Box::pin(async move {
+                match request {
+                    DifferenceRequest::Channel { channel_id, .. }
+                        if channel_id == fail_channel =>
+                    {
+                        Err(ClientError::ConnectionState("difference fetch failed"))
+                    }
+                    DifferenceRequest::Channel { channel_id, .. } => {
+                        Ok(vec![DifferenceBatch::Advance {
+                            state: UpdateState {
+                                id: ZERO_CHANNEL_ID - channel_id,
+                                pts: Some(200),
+                                ..UpdateState::default()
+                            },
+                            updates: vec![],
+                            users: vec![],
+                            chats: vec![],
+                        }])
+                    }
+                    _ => Ok(vec![]),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn earlier_fetched_batch_survives_a_later_fetch_failure() {
+        // CodeRabbit on PR #32: channel 55 fetches fine and channel
+        // 56 fails in the same container; the unapplied 55 batch must
+        // stay unfinished work, not vanish with the failed request.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(ChannelSelectiveFetcher {
+                fail_channel: 56,
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let body = updates_container(
+            vec![
+                Update::UpdateChannelTooLong {
+                    channel_id: 55,
+                    pts: None,
+                    last_msg_id: None,
+                    last_msg_date: None,
+                },
+                Update::UpdateChannelTooLong {
+                    channel_id: 56,
+                    pts: None,
+                    last_msg_id: None,
+                    last_msg_date: None,
+                },
+            ],
+            1,
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        assert_eq!(
+            outcome.incomplete_recovery,
+            vec![
+                DifferenceRequest::Channel {
+                    channel_id: 55,
+                    pts: 0,
+                },
+                DifferenceRequest::Channel {
+                    channel_id: 56,
+                    pts: 0,
+                },
+            ]
+        );
+        // Resume re-issues both, so channel 55 receives its state.
+        let resumed_requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(ChannelSelectiveFetcher {
+                fail_channel: -1,
+                requests: Arc::clone(&resumed_requests),
+            }))
+            .await;
+        let resumed = client.resume_incomplete_recovery(outcome).await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(
+            resumed_requests.lock().unwrap().as_slice(),
+            [
+                DifferenceRequest::Channel {
+                    channel_id: 55,
+                    pts: 0,
+                },
+                DifferenceRequest::Channel {
+                    channel_id: 56,
+                    pts: 0,
+                },
+            ]
+        );
+        let storage = client.inner.storage.lock().await;
+        assert_eq!(
+            storage
+                .get_update_states(Some(&[ZERO_CHANNEL_ID - 55]))
+                .unwrap()[0]
+                .pts,
+            Some(200)
+        );
+    }
+
+    struct TerminalAuthFetcher;
+
+    impl DifferenceFetcher for TerminalAuthFetcher {
+        fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
+            Box::pin(async {
+                Err(ClientError::Session(SessionError::Rpc {
+                    code: 401,
+                    message: "AUTH_KEY_UNREGISTERED".to_owned(),
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_auth_fetch_failure_propagates_and_stays_retained() {
+        // CodeRabbit on PR #32: a terminal auth failure during
+        // catch-up must reach the caller (the reconnect loop turns
+        // it into ReauthRequired), never report as retryable success;
+        // the unfinished request is still retained for after re-auth.
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[UpdateState {
+                id: 0,
+                pts: Some(101),
+                qts: Some(0),
+                date: Some(1_700_000_000),
+                seq: Some(1),
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(TerminalAuthFetcher))
+            .await;
+        let error = client.recover_gaps(None).await.unwrap_err();
+        assert!(matches!(
+            error,
+            ClientError::Session(SessionError::Rpc { code: 401, .. })
+        ));
+        // Retained client-side: resume with no outcome in hand (the
+        // start/reconnect caller dropped it) still re-issues it.
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(102),
+                        qts: Some(0),
+                        date: Some(1_700_000_000),
+                        seq: Some(1),
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client
+            .resume_incomplete_recovery(UpdatesOutcome::default())
+            .await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 101,
+                qts: 0,
+                date: 1_700_000_000,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_apply_failure_keeps_the_request_for_resume() {
+        // CodeRabbit on PR #32: a batch that fails to apply (state
+        // write error) must not lose its request; resume re-issues
+        // it from the pre-fetch cursor once storage recovers.
+        let (client, fail, _writes) = state_write_client(UpdateState {
+            id: 0,
+            pts: Some(101),
+            qts: Some(0),
+            date: Some(1_700_000_000),
+            seq: Some(1),
+        });
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(102),
+                        qts: Some(0),
+                        date: Some(1_700_000_000),
+                        seq: Some(1),
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(client.recover_gaps(None).await.is_err());
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        let resumed = client
+            .resume_incomplete_recovery(UpdatesOutcome::default())
+            .await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(stored_common(&client).await.pts, Some(102));
+    }
+
+    #[tokio::test]
+    async fn resume_reconciles_a_stale_request_with_confirmed_state() {
+        // CodeRabbit on PR #32: recovery leaves a request from
+        // pts=101, live pts=102 then delivers; resume must fetch
+        // from the confirmed 102, not replay 102 from 101.
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[UpdateState {
+                id: 0,
+                pts: Some(101),
+                qts: Some(0),
+                date: Some(1_700_000_000),
+                seq: Some(1),
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |event| {
+                    if let crate::handlers::Event::Message(view) = event {
+                        sink.lock().unwrap().push(view.text.clone());
+                    }
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        let outcome = client.recover_gaps(None).await.unwrap();
+        assert_eq!(
+            outcome.incomplete_recovery,
+            vec![DifferenceRequest::Common {
+                pts: 101,
+                qts: 0,
+                date: 1_700_000_000,
+            }]
+        );
+        client
+            .process_updates_body(&message_container(102, 2, "live"))
+            .await
+            .unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(103),
+                        qts: Some(0),
+                        date: Some(1_700_000_000),
+                        seq: Some(2),
+                    },
+                    updates: vec![TlUpdate::UpdateNewMessage {
+                        message: tl_message(103, "recovered"),
+                        pts: 103,
+                        pts_count: 0,
+                    }],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client.resume_incomplete_recovery(outcome).await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 102,
+                qts: 0,
+                date: 1_700_000_000,
+            }]
+        );
+        assert_eq!(seen.lock().unwrap().as_slice(), ["live", "recovered"]);
+    }
+
+    #[tokio::test]
+    async fn leftover_recovery_survives_dropped_outcomes() {
+        // CodeRabbit on PR #32: when every resume pass fails, the
+        // leftover cursorless request must live in client state, so
+        // a later resume with no outcome in hand still re-issues it.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        let body = updates_container(
+            vec![Update::UpdateChannelTooLong {
+                channel_id: 55,
+                pts: None,
+                last_msg_id: None,
+                last_msg_date: None,
+            }],
+            1,
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        let outcome = client.resume_incomplete_recovery(outcome).await;
+        assert_eq!(
+            outcome.incomplete_recovery,
+            vec![DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+        drop(outcome);
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: ZERO_CHANNEL_ID - 55,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client
+            .resume_incomplete_recovery(UpdatesOutcome::default())
+            .await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn pump_resumes_client_owned_leftover_on_next_container() {
+        // CodeRabbit on PR #32: the pump dropped the resume outcome,
+        // losing cursorless requests; the next live container must
+        // re-issue the client-owned leftover.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        let body = updates_container(
+            vec![Update::UpdateChannelTooLong {
+                channel_id: 55,
+                pts: None,
+                last_msg_id: None,
+                last_msg_date: None,
+            }],
+            1,
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        drop(client.resume_incomplete_recovery(outcome).await);
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: ZERO_CHANNEL_ID - 55,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let generation = client.inner.flags.lock().await.generation;
+        let (updates_tx, updates_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        client.spawn_updates_pump(generation, updates_rx);
+        updates_tx.send(short_container(101, "next")).unwrap();
+        let mut issued = false;
+        for _ in 0..100 {
+            if !requests.lock().unwrap().is_empty() {
+                issued = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        client.stop_session().await;
+        drop(updates_tx);
+        assert!(issued, "next container must re-issue the leftover");
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn skip_updates_reset_never_rolls_back_confirmed_progress() {
+        // CodeRabbit on PR #32: a live update confirmed after the
+        // getState snapshot (pts=131 over the snapshot's 130) must
+        // survive the skip_updates reset, or recovery replays it.
+        let mut storage = seeded_storage(UpdateState {
+            id: 0,
+            pts: Some(131),
+            qts: Some(10),
+            date: Some(300),
+            seq: Some(5),
+        });
+        let mut streams = HashMap::new();
+        skip_offline_cursor(&mut storage, &mut streams, 130, 9, 200, 4).unwrap();
+        let stored = storage.get_update_states(Some(&[0])).unwrap();
+        assert_eq!(stored[0].pts, Some(131));
+        assert_eq!(stored[0].qts, Some(10));
+        assert_eq!(stored[0].date, Some(300));
+        assert_eq!(stored[0].seq, Some(5));
+        assert_eq!(streams[&0].state.pts, Some(131));
+    }
+
     struct CursorFetcher {
         requests: Arc<StdMutex<Vec<DifferenceRequest>>>,
     }

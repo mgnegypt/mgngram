@@ -477,6 +477,76 @@ mod tests {
     }
 
     #[test]
+    fn panicking_error_filter_is_isolated_like_the_callback() {
+        // CodeRabbit on PR #32: a panicking filter on an Error
+        // handler unwound through dispatch_error and could kill the
+        // pump before reconnection was scheduled.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.add_handler(
+            Handler::with_filter(
+                HandlerKind::Error,
+                filters::Filter::create(|_, _| panic!("filter boom")),
+                |_| Propagation::NextGroup,
+            ),
+            0,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("second".to_string());
+                Propagation::NextGroup
+            }),
+            1,
+        );
+        // A lifecycle panic routes into this same error path.
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Disconnect, |_| panic!("disconnect boom")),
+            0,
+        );
+        dispatcher.dispatch_lifecycle(HandlerKind::Disconnect);
+        assert_eq!(*log.lock().unwrap(), vec!["second".to_string()]);
+        assert_eq!(dispatcher.dispatch_error(&Event::Lifecycle), 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["second".to_string(), "second".to_string()]
+        );
+    }
+
+    #[test]
+    fn lifecycle_panic_returns_the_real_callback_count() {
+        // CodeRabbit on PR #32: callbacks that ran before the panic
+        // were reported as zero.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut dispatcher = Dispatcher::new();
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, move |_| {
+                seen.lock().unwrap().push("first".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Start, |_| panic!("start boom")),
+            1,
+        );
+        let seen = log.clone();
+        dispatcher.add_handler(
+            Handler::new(HandlerKind::Error, move |_| {
+                seen.lock().unwrap().push("error".to_string());
+                Propagation::NextGroup
+            }),
+            0,
+        );
+        assert_eq!(dispatcher.dispatch_lifecycle(HandlerKind::Start), 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["first".to_string(), "error".to_string()]
+        );
+    }
+
+    #[test]
     fn any_handler_runs_once_across_groups() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut dispatcher = Dispatcher::new();
