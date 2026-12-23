@@ -4,6 +4,8 @@
 //! ordinary Rust text; surrogate-pair accounting happens internally, the
 //! same job Kurigram's `add_surrogates` does in Python.
 
+use std::fmt::Write as _;
+
 use crate::enums::{MessageEntityType, ParseMode};
 use crate::types::{MessageEntity, valid_date_time_format};
 
@@ -198,50 +200,20 @@ fn parse_attrs(rest: &str) -> Vec<(String, String)> {
     attrs
 }
 
-/// Returns false when `inside` is not a tag Kurigram recognizes as markup
-/// at all (so the caller treats it as data), true when consumed.
-fn handle_tag(
-    inside: &str,
-    plain: &str,
-    open: &mut Vec<OpenTag>,
-    entities: &mut Vec<MessageEntity>,
-) -> Result<bool, String> {
-    // Text like `1 < 2 and 3 > 4` is data, not markup: a tag name must
-    // start immediately after `<` (or `</`) with an ASCII letter.
-    if inside.starts_with(char::is_whitespace) {
-        return Ok(false);
-    }
-    let inside = inside.trim();
-    if inside.is_empty() || inside.starts_with('!') {
-        return Ok(false);
-    }
-    if let Some(name) = inside.strip_prefix('/') {
-        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            return Ok(false);
-        }
-        let name = name.trim().to_ascii_lowercase();
-        if let Some(pos) = open.iter().rposition(|tag| tag.tag == name) {
-            let tag = open.remove(pos);
-            entities.push(tag.entity);
-        }
-        return Ok(true);
-    }
-    if !inside.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return Ok(false);
-    }
-    let name_end = inside
-        .find(|c: char| c.is_whitespace() || c == '/')
-        .unwrap_or(inside.len());
-    let name = inside[..name_end].to_ascii_lowercase();
-    let attrs = parse_attrs(&inside[name_end..]);
+/// Entity for a recognized opening tag, `None` for an unknown tag name
+/// (consumed as markup, producing no entity).
+fn tag_entity(
+    name: &str,
+    attrs: &[(String, String)],
+    offset: i32,
+) -> Result<Option<MessageEntity>, String> {
     let attr = |key: &str| {
         attrs
             .iter()
             .find(|(attr_name, _)| attr_name == key)
             .map(|(_, value)| value.clone())
     };
-    let offset = utf16_len(plain);
-    let mut entity = match name.as_str() {
+    let entity = match name {
         "b" | "strong" => MessageEntity::new(MessageEntityType::Bold, offset, 0),
         "i" | "em" => MessageEntity::new(MessageEntityType::Italic, offset, 0),
         "u" | "ins" => MessageEntity::new(MessageEntityType::Underline, offset, 0),
@@ -311,7 +283,50 @@ fn handle_tag(
             };
             e
         }
-        _ => return Ok(true),
+        _ => return Ok(None),
+    };
+    Ok(Some(entity))
+}
+
+/// Returns false when `inside` is not a tag Kurigram recognizes as markup
+/// at all (so the caller treats it as data), true when consumed.
+fn handle_tag(
+    inside: &str,
+    plain: &str,
+    open: &mut Vec<OpenTag>,
+    entities: &mut Vec<MessageEntity>,
+) -> Result<bool, String> {
+    // Text like `1 < 2 and 3 > 4` is data, not markup: a tag name must
+    // start immediately after `<` (or `</`) with an ASCII letter.
+    if inside.starts_with(char::is_whitespace) {
+        return Ok(false);
+    }
+    let inside = inside.trim();
+    if inside.is_empty() || inside.starts_with('!') {
+        return Ok(false);
+    }
+    if let Some(name) = inside.strip_prefix('/') {
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return Ok(false);
+        }
+        let name = name.trim().to_ascii_lowercase();
+        if let Some(pos) = open.iter().rposition(|tag| tag.tag == name) {
+            let tag = open.remove(pos);
+            entities.push(tag.entity);
+        }
+        return Ok(true);
+    }
+    if !inside.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Ok(false);
+    }
+    let name_end = inside
+        .find(|c: char| c.is_whitespace() || c == '/')
+        .unwrap_or(inside.len());
+    let name = inside[..name_end].to_ascii_lowercase();
+    let attrs = parse_attrs(&inside[name_end..]);
+    let offset = utf16_len(plain);
+    let Some(mut entity) = tag_entity(&name, &attrs, offset)? else {
+        return Ok(true);
     };
     entity.offset = offset;
     open.push(OpenTag { tag: name, entity });
@@ -457,6 +472,68 @@ fn markdown_pattern() -> &'static regex::Regex {
     })
 }
 
+/// Render one Markdown link/emoji/time match as generated HTML, or the
+/// literal match when it is inside code/pre or not a known tg:// form.
+fn push_link(
+    out: &mut String,
+    whole: &str,
+    bang: &str,
+    link_text: Option<&str>,
+    url: Option<&str>,
+    fixed_width: bool,
+    strict: bool,
+) {
+    let (Some(link_text), Some(url)) = (link_text, url) else {
+        out.push_str(whole);
+        return;
+    };
+    if fixed_width {
+        out.push_str(whole);
+    } else if bang.is_empty() {
+        let _ = write!(
+            out,
+            "<a href=\"{}\">{link_text}</a>",
+            attr_value(url, strict)
+        );
+    } else if let Some(query) = url.strip_prefix("tg://emoji?") {
+        let id = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("id="))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "<tg-emoji emoji-id=\"{}\">{link_text}</tg-emoji>",
+            attr_value(id, strict)
+        );
+    } else if let Some(query) = url.strip_prefix("tg://time?") {
+        let mut unix = "";
+        let mut format = "";
+        for pair in query.split('&') {
+            if let Some(value) = pair.strip_prefix("unix=") {
+                unix = value;
+            } else if let Some(value) = pair.strip_prefix("format=") {
+                format = value;
+            }
+        }
+        if format.is_empty() {
+            let _ = write!(
+                out,
+                "<tg-time unix=\"{}\">{link_text}</tg-time>",
+                attr_value(unix, strict)
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<tg-time unix=\"{}\" format=\"{}\">{link_text}</tg-time>",
+                attr_value(unix, strict),
+                attr_value(format, strict)
+            );
+        }
+    } else {
+        out.push_str(whole);
+    }
+}
+
 /// Parse Kurigram Markdown into text and entities.
 ///
 /// # Errors
@@ -515,7 +592,7 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
                 if delim == CODE || delim == PRE {
                     fixed_width = None;
                 }
-                out.push_str(&format!("</{tag}>"));
+                let _ = write!(out, "</{tag}>");
             } else {
                 open_delims.push(delim);
                 if delim == CODE || delim == PRE {
@@ -527,63 +604,24 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
                         .find('\n')
                         .map_or(original.len(), |pos| cursor + pos);
                     let language = &original[cursor..line_end];
-                    out.push_str(&format!(
-                        "<pre language=\"{}\">",
-                        attr_value(language, strict)
-                    ));
+                    let _ = write!(out, "<pre language=\"{}\">", attr_value(language, strict));
                     cursor = line_end;
                     continue;
                 }
-                out.push_str(&format!("<{tag}>"));
+                let _ = write!(out, "<{tag}>");
             }
             continue;
         }
 
-        let (Some(link_text), Some(url)) = (link_text, url) else {
-            out.push_str(whole.as_str());
-            continue;
-        };
-        if fixed_width.is_some() {
-            out.push_str(whole.as_str());
-        } else if bang.is_empty() {
-            out.push_str(&format!(
-                "<a href=\"{}\">{link_text}</a>",
-                attr_value(url, strict)
-            ));
-        } else if let Some(query) = url.strip_prefix("tg://emoji?") {
-            let id = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("id="))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "<tg-emoji emoji-id=\"{}\">{link_text}</tg-emoji>",
-                attr_value(id, strict)
-            ));
-        } else if let Some(query) = url.strip_prefix("tg://time?") {
-            let mut unix = "";
-            let mut format = "";
-            for pair in query.split('&') {
-                if let Some(value) = pair.strip_prefix("unix=") {
-                    unix = value;
-                } else if let Some(value) = pair.strip_prefix("format=") {
-                    format = value;
-                }
-            }
-            if format.is_empty() {
-                out.push_str(&format!(
-                    "<tg-time unix=\"{}\">{link_text}</tg-time>",
-                    attr_value(unix, strict)
-                ));
-            } else {
-                out.push_str(&format!(
-                    "<tg-time unix=\"{}\" format=\"{}\">{link_text}</tg-time>",
-                    attr_value(unix, strict),
-                    attr_value(format, strict)
-                ));
-            }
-        } else {
-            out.push_str(whole.as_str());
-        }
+        push_link(
+            &mut out,
+            whole.as_str(),
+            bang,
+            link_text,
+            url,
+            fixed_width.is_some(),
+            strict,
+        );
     }
     out.push_str(&original[cursor..]);
     parse_html(&out)
