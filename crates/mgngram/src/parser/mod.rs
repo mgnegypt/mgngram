@@ -206,17 +206,28 @@ fn handle_tag(
     open: &mut Vec<OpenTag>,
     entities: &mut Vec<MessageEntity>,
 ) -> Result<bool, String> {
+    // Text like `1 < 2 and 3 > 4` is data, not markup: a tag name must
+    // start immediately after `<` (or `</`) with an ASCII letter.
+    if inside.starts_with(char::is_whitespace) {
+        return Ok(false);
+    }
     let inside = inside.trim();
     if inside.is_empty() || inside.starts_with('!') {
         return Ok(false);
     }
     if let Some(name) = inside.strip_prefix('/') {
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return Ok(false);
+        }
         let name = name.trim().to_ascii_lowercase();
         if let Some(pos) = open.iter().rposition(|tag| tag.tag == name) {
             let tag = open.remove(pos);
             entities.push(tag.entity);
         }
         return Ok(true);
+    }
+    if !inside.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Ok(false);
     }
     let name_end = inside
         .find(|c: char| c.is_whitespace() || c == '/')
@@ -361,6 +372,13 @@ fn escape_and_create_quotes(text: &str, strict: bool) -> String {
                 .strip_prefix("**> ")
                 .or_else(|| line.strip_prefix("**>"))
                 .unwrap_or(&line);
+            // Single-line expandable quote: `**> text||`.
+            if let Some(single) = stripped.strip_suffix(SPOILER) {
+                queue.push((index, quote_line(single, strict)));
+                escaped.push(index);
+                flush_quote(&mut lines, &mut queue, true);
+                continue;
+            }
             queue.push((index, quote_line(stripped, strict)));
             escaped.push(index);
             inside_expandable = true;
@@ -386,6 +404,11 @@ fn escape_and_create_quotes(text: &str, strict: bool) -> String {
             queue.push((index, quote_line(stripped, strict)));
             escaped.push(index);
         }
+    }
+    // An unclosed expandable quote still ends here; flushing it now keeps
+    // its queue from leaking into the regular quotes below.
+    if inside_expandable {
+        flush_quote(&mut lines, &mut queue, true);
     }
     for index in 0..lines.len() {
         let Some(line) = lines[index].clone() else {
@@ -415,17 +438,23 @@ fn escape_and_create_quotes(text: &str, strict: bool) -> String {
     lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
 
-fn replace_once_from(source: &str, old: &str, new: &str, start: usize) -> String {
-    let start = start.min(source.len());
-    match source[start..].find(old) {
-        Some(pos) => format!(
-            "{}{}{}",
-            &source[..start + pos],
-            new,
-            &source[start + pos + old.len()..]
-        ),
-        None => source.to_owned(),
+/// Attribute values are interpolated into generated HTML. In strict mode
+/// the source was already escaped; in non-strict mode escape here so a
+/// quote in a URL/language/id cannot break out of the attribute.
+fn attr_value(value: &str, strict: bool) -> String {
+    if strict {
+        value.to_owned()
+    } else {
+        escape_html(value)
     }
+}
+
+fn markdown_pattern() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r"(\x60\x60\x60|\x60|~~|--|__|\*\*|\|\|)|(!?)\[(.+?)\]\((.+?)\)")
+            .expect("static markdown pattern")
+    })
 }
 
 /// Parse Kurigram Markdown into text and entities.
@@ -436,27 +465,36 @@ fn replace_once_from(source: &str, old: &str, new: &str, start: usize) -> String
 /// # Panics
 /// Never in practice: the delimiter pattern is a compile-time constant.
 pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
-    let mut text = escape_and_create_quotes(text, strict);
-    let original = text.clone();
-    let pattern =
-        regex::Regex::new(r"(\x60\x60\x60|\x60|~~|--|__|\*\*|\|\|)|(!?)\[(.+?)\]\((.+?)\)")
-            .expect("static markdown pattern");
+    let original = escape_and_create_quotes(text, strict);
+    let pattern = markdown_pattern();
 
+    // Single pass over `original`: match offsets always index the string
+    // they came from, so non-ASCII text cannot shift them mid-character
+    // and literal delimiters inside code spans stay literal.
+    let mut out = String::with_capacity(original.len());
+    let mut cursor = 0usize;
     let mut open_delims: Vec<&str> = Vec::new();
-    let mut fixed_width = false;
+    let mut fixed_width: Option<&str> = None;
     for captures in pattern.captures_iter(&original) {
         let whole = captures.get(0).expect("whole match");
-        let start = whole.start();
+        if whole.start() < cursor {
+            // Inside a consumed pre-opening line.
+            continue;
+        }
+        out.push_str(&original[cursor..whole.start()]);
+        cursor = whole.end();
         let delim = captures.get(1).map(|m| m.as_str());
         let bang = captures.get(2).map_or("", |m| m.as_str());
         let link_text = captures.get(3).map(|m| m.as_str());
         let url = captures.get(4).map(|m| m.as_str());
 
         if let Some(delim) = delim {
-            if delim == CODE || delim == PRE {
-                fixed_width = !fixed_width;
-            }
-            if fixed_width && delim != CODE && delim != PRE {
+            // Inside code/pre only the same delimiter closes it; every
+            // other delimiter is literal text.
+            if let Some(fixed) = fixed_width
+                && delim != fixed
+            {
+                out.push_str(delim);
                 continue;
             }
             let tag = match delim {
@@ -467,55 +505,54 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
                 CODE => "code",
                 PRE => "pre",
                 SPOILER => "spoiler",
-                _ => continue,
+                _ => {
+                    out.push_str(delim);
+                    continue;
+                }
             };
             if let Some(pos) = open_delims.iter().position(|open| *open == delim) {
                 open_delims.remove(pos);
-                text = replace_once_from(&text, delim, &format!("</{tag}>"), start);
+                if delim == CODE || delim == PRE {
+                    fixed_width = None;
+                }
+                out.push_str(&format!("</{tag}>"));
             } else {
                 open_delims.push(delim);
-                if delim == PRE
-                    && let Some(pre_start) = text[start..].find(PRE).map(|pos| start + pos)
-                {
-                    let line_end = text[pre_start..]
+                if delim == CODE || delim == PRE {
+                    fixed_width = Some(delim);
+                }
+                if delim == PRE {
+                    // The rest of the opening line is the language.
+                    let line_end = original[cursor..]
                         .find('\n')
-                        .map_or(text.len(), |pos| pre_start + pos);
-                    let language = text[pre_start + PRE.len()..line_end].to_owned();
-                    let opening = text[pre_start..line_end].to_owned();
-                    text = replace_once_from(
-                        &text,
-                        &opening,
-                        &format!("<pre language=\"{language}\">"),
-                        start,
-                    );
+                        .map_or(original.len(), |pos| cursor + pos);
+                    let language = &original[cursor..line_end];
+                    out.push_str(&format!("<pre language=\"{}\">", attr_value(language, strict)));
+                    cursor = line_end;
                     continue;
                 }
-                text = replace_once_from(&text, delim, &format!("<{tag}>"), start);
+                out.push_str(&format!("<{tag}>"));
             }
             continue;
         }
 
         let (Some(link_text), Some(url)) = (link_text, url) else {
+            out.push_str(whole.as_str());
             continue;
         };
-        if bang.is_empty() {
-            text = replace_once_from(
-                &text,
-                whole.as_str(),
-                &format!("<a href=\"{url}\">{link_text}</a>"),
-                start,
-            );
+        if fixed_width.is_some() {
+            out.push_str(whole.as_str());
+        } else if bang.is_empty() {
+            out.push_str(&format!("<a href=\"{}\">{link_text}</a>", attr_value(url, strict)));
         } else if let Some(query) = url.strip_prefix("tg://emoji?") {
             let id = query
                 .split('&')
                 .find_map(|pair| pair.strip_prefix("id="))
                 .unwrap_or_default();
-            text = replace_once_from(
-                &text,
-                whole.as_str(),
-                &format!("<tg-emoji emoji-id=\"{id}\">{link_text}</tg-emoji>"),
-                start,
-            );
+            out.push_str(&format!(
+                "<tg-emoji emoji-id=\"{}\">{link_text}</tg-emoji>",
+                attr_value(id, strict)
+            ));
         } else if let Some(query) = url.strip_prefix("tg://time?") {
             let mut unix = "";
             let mut format = "";
@@ -526,15 +563,24 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
                     format = value;
                 }
             }
-            let markup = if format.is_empty() {
-                format!("<tg-time unix=\"{unix}\">{link_text}</tg-time>")
+            if format.is_empty() {
+                out.push_str(&format!(
+                    "<tg-time unix=\"{}\">{link_text}</tg-time>",
+                    attr_value(unix, strict)
+                ));
             } else {
-                format!("<tg-time unix=\"{unix}\" format=\"{format}\">{link_text}</tg-time>")
-            };
-            text = replace_once_from(&text, whole.as_str(), &markup, start);
+                out.push_str(&format!(
+                    "<tg-time unix=\"{}\" format=\"{}\">{link_text}</tg-time>",
+                    attr_value(unix, strict),
+                    attr_value(format, strict)
+                ));
+            }
+        } else {
+            out.push_str(whole.as_str());
         }
     }
-    parse_html(&text)
+    out.push_str(&original[cursor..]);
+    parse_html(&out)
 }
 
 /// Parse with a Kurigram parse mode. `Default` is non-strict Markdown.
@@ -574,7 +620,7 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             if language.is_empty() {
                 ("<pre>".into(), "</pre>".into())
             } else {
-                (format!("<pre language=\"{language}\">"), "</pre>".into())
+                (format!("<pre language=\"{}\">", escape_html(language)), "</pre>".into())
             }
         }
         (T::Pre, false) => {
@@ -590,7 +636,7 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             "</blockquote>".into(),
         ),
         (T::TextLink, true) => (
-            format!("<a href=\"{}\">", entity.url.as_deref().unwrap_or_default()),
+            format!("<a href=\"{}\">", escape_html(entity.url.as_deref().unwrap_or_default())),
             "</a>".into(),
         ),
         (T::TextLink, false) => (
@@ -626,7 +672,7 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             let unix = entity.unix_time.unwrap_or_default();
             match entity.date_time_format.as_deref() {
                 Some(format) if !format.is_empty() => (
-                    format!("<tg-time unix=\"{unix}\" format=\"{format}\">"),
+                    format!("<tg-time unix=\"{unix}\" format=\"{}\">", escape_html(format)),
                     "</tg-time>".into(),
                 ),
                 _ => (format!("<tg-time unix=\"{unix}\">"), "</tg-time>".into()),
@@ -649,15 +695,25 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
 /// Render entities back to HTML or Markdown, as Kurigram's `unparse` does.
 #[must_use]
 pub fn unparse(text: &str, entities: &[MessageEntity], html: bool) -> String {
-    let mut insertions: Vec<(usize, usize, String)> = Vec::new();
+    // (byte index, is_close, span length, insertion order, tag)
+    let mut insertions: Vec<(usize, bool, i32, usize, String)> = Vec::new();
     let mut order = 0usize;
     for entity in entities {
+        // Server-supplied spans can be negative or overflow; such an
+        // entity renders as nothing instead of panicking.
+        if entity.length <= 0 {
+            continue;
+        }
+        let end_offset = entity.offset.saturating_add(entity.length);
         if entity.entity_type == MessageEntityType::Blockquote && !html {
             let start = byte_index(text, entity.offset);
-            let end = byte_index(text, entity.offset + entity.length);
+            let end = byte_index(text, end_offset);
+            if start > end {
+                continue;
+            }
             let mut line_start = start;
             for line in text[start..end].split('\n') {
-                insertions.push((line_start, order, "> ".to_owned()));
+                insertions.push((line_start, false, entity.length, order, "> ".to_owned()));
                 order += 1;
                 line_start += line.len() + 1;
             }
@@ -666,30 +722,28 @@ pub fn unparse(text: &str, entities: &[MessageEntity], html: bool) -> String {
         let Some((open, close)) = entity_tags(entity, html) else {
             continue;
         };
-        insertions.push((byte_index(text, entity.offset), order, open));
+        insertions.push((byte_index(text, entity.offset), false, entity.length, order, open));
         order += 1;
-        insertions.push((
-            byte_index(text, entity.offset + entity.length),
-            order,
-            close,
-        ));
+        insertions.push((byte_index(text, end_offset), true, entity.length, order, close));
         order += 1;
     }
-    // Apply from the end; at one offset, later insertions go first so an
-    // outer closing tag lands outside an inner one.
-    insertions.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    let mut out = if html {
-        escape_html(text)
-    } else {
-        text.to_owned()
-    };
+    // Output order: by index; at one index closing tags come before
+    // opening ones, inner spans (shorter) close first and outer spans
+    // (longer) open first, so nested entities never misnest. Identical
+    // spans open in entity order and close in reverse.
+    insertions.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| match (a.1, b.1) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (true, true) => a.2.cmp(&b.2).then(b.3.cmp(&a.3)),
+            (false, false) => b.2.cmp(&a.2).then(a.3.cmp(&b.3)),
+        })
+    });
     if html {
-        // Escaping changed byte offsets; rebuild by walking the original.
-        out.clear();
-        let mut sorted = insertions.clone();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Escaping changes byte offsets; rebuild by walking the original.
+        let mut out = String::with_capacity(text.len());
         let mut cursor = 0;
-        for (index, _, tag) in sorted {
+        for (index, _, _, _, tag) in insertions {
             let index = index.min(text.len());
             if index >= cursor {
                 out.push_str(&escape_html(&text[cursor..index]));
@@ -700,7 +754,10 @@ pub fn unparse(text: &str, entities: &[MessageEntity], html: bool) -> String {
         out.push_str(&escape_html(&text[cursor..]));
         return out;
     }
-    for (index, _, tag) in insertions {
+    let mut out = text.to_owned();
+    // Insert from the end in reverse output order so earlier insertions
+    // at one index end up leftmost.
+    for (index, _, _, _, tag) in insertions.into_iter().rev() {
         let index = index.min(out.len());
         out.insert_str(index, &tag);
     }
@@ -841,15 +898,11 @@ mod tests {
 
     #[test]
     fn markdown_non_strict_attribute_injection_stays_a_value() {
-        let parsed =
-            parse_markdown("[x](https://e.com/\"onclick=\"evil)", false).unwrap();
+        let parsed = parse_markdown("[x](https://e.com/\"onclick=\"evil)", false).unwrap();
         assert_eq!(parsed.message, "x");
         let entities = parsed.entities.unwrap();
         assert_eq!(entities.len(), 1);
-        assert_eq!(
-            entities[0].url.as_deref(),
-            Some("https://e.com/\"onclick=\"evil")
-        );
+        assert_eq!(entities[0].url.as_deref(), Some("https://e.com/\"onclick=\"evil"));
     }
 
     #[test]
