@@ -228,11 +228,11 @@ fn to_256(value: &BigUint) -> Option<Vec<u8>> {
 /// with them (issue #23 item 2).
 #[must_use]
 fn is_probable_prime(n: &BigUint) -> bool {
-    let two = BigUint::from(2u8);
-    if *n < two {
+    const BASES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    if n.bits() < 2 {
         return false;
     }
-    const BASES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    let two = BigUint::from(2u8);
     for base in BASES {
         let base = BigUint::from(base);
         if *n == base {
