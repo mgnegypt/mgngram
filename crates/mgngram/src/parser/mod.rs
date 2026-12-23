@@ -838,22 +838,14 @@ mod tests {
 
     #[test]
     fn markdown_non_ascii_multiple_delims_do_not_panic() {
-        let parsed = parse_markdown(
-            "**a** \u{1f600} **b** \u{645}\u{631}\u{62d}\u{628}\u{627} **c**",
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            parsed.message,
-            "a \u{1f600} b \u{645}\u{631}\u{62d}\u{628}\u{627} c"
-        );
+        let text = "**a** \u{1f600} **b** \u{645}\u{631}\u{62d}\u{628}\u{627} **c**";
+        let parsed = parse_markdown(text, true).unwrap();
+        assert_eq!(parsed.message, "a \u{1f600} b \u{645}\u{631}\u{62d}\u{628}\u{627} c");
         let entities = parsed.entities.unwrap();
         assert_eq!(entities.len(), 3);
-        assert!(
-            entities
-                .iter()
-                .all(|entity| entity.entity_type == MessageEntityType::Bold)
-        );
+        for entity in &entities {
+            assert_eq!(entity.entity_type, MessageEntityType::Bold);
+        }
     }
 
     #[test]
@@ -911,10 +903,7 @@ mod tests {
             MessageEntity::new(MessageEntityType::Bold, 0, 9),
             MessageEntity::new(MessageEntityType::Italic, 5, 4),
         ];
-        assert_eq!(
-            unparse("bold both", &entities, true),
-            "<b>bold <i>both</i></b>"
-        );
+        assert_eq!(unparse("bold both", &entities, true), "<b>bold <i>both</i></b>");
     }
 
     #[test]
