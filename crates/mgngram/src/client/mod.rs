@@ -1037,9 +1037,17 @@ impl<S: Storage + Send + 'static> Client<S> {
             // stop API ends it cleanly instead of leaving it running.
             let ping_session = session.clone();
             let ping = tokio::spawn(async move {
+                let mut health = PingHealth::default();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    let _ = ping_session.ping().await;
+                    if health.observe(&ping_session.ping().await) {
+                        // Zombie transport: ending the session closes
+                        // the updates channel, so the pump runs
+                        // Disconnect and schedules reconnection
+                        // instead of waiting forever (issue #26).
+                        ping_session.stop().await;
+                        break;
+                    }
                 }
             });
             if let Some(old) = self
@@ -1161,8 +1169,15 @@ impl<S: Storage + Send + 'static> Client<S> {
             // flight is either fully before or fully after seeding.
             let mut streams = self.inner.streams.lock().await;
             let mut storage = self.inner.storage.lock().await;
-            seed_common_cursor(&mut *storage, &mut streams, pts, qts, date, seq)?;
+            if self.inner.config.skip_updates {
+                skip_offline_cursor(&mut *storage, &mut streams, pts, qts, date, seq)?;
+            } else {
+                seed_common_cursor(&mut *storage, &mut streams, pts, qts, date, seq)?;
+            }
             storage.save()?;
+        }
+        if self.inner.config.skip_updates {
+            self.inner.advance_states.lock().await.clear();
         }
         self.initialize().await?;
         self.inner
@@ -1416,9 +1431,25 @@ impl<S: Storage + Send + 'static> Client<S> {
                 return Ok(total);
             };
             let mut next: Vec<Pending> = Vec::new();
-            for request in requests {
-                for batch in fetcher.fetch(request).await? {
-                    next.push(Pending::Batch(batch));
+            let mut remaining = requests.into_iter();
+            for request in &mut remaining {
+                match fetcher.fetch(request).await {
+                    Ok(batches) => {
+                        for batch in batches {
+                            next.push(Pending::Batch(batch));
+                        }
+                    }
+                    Err(_) => {
+                        // A failed fetch is retryable work, never a
+                        // lost request: this request and every one
+                        // behind it stay reported unfinished, and
+                        // resume re-issues them exactly, including
+                        // cursorless channels no stored-state scan
+                        // can see (issue #26, CodeRabbit finding).
+                        total.incomplete_recovery.push(request);
+                        total.incomplete_recovery.extend(remaining);
+                        return Ok(total);
+                    }
                 }
             }
             // Difference first, then the held updates in their order.
@@ -1682,12 +1713,6 @@ impl<S: Storage + Send + 'static> Client<S> {
         ids: Option<&[i64]>,
     ) -> Result<UpdatesOutcome, ClientError> {
         let states = self.inner.storage.lock().await.get_update_states(ids)?;
-        let fetcher = match self.inner.difference_fetcher.lock().await.clone() {
-            Some(fetcher) => fetcher,
-            None => Arc::new(LiveDifferenceFetcher {
-                inner: Arc::downgrade(&self.inner),
-            }) as Arc<dyn DifferenceFetcher>,
-        };
         let mut total = UpdatesOutcome::default();
         // Catch-up compensation before any difference batch applies:
         // decisions cached before the disconnect or crash are stale,
@@ -1717,30 +1742,64 @@ impl<S: Storage + Send + 'static> Client<S> {
             };
             requests.push(request);
         }
-        // Bounded continuation passes: a fetch that hit its slice
-        // bound re-requests here, and whatever is still unfinished at
-        // the bound is reported, never claimed recovered.
+        self.fetch_requests_locked(requests, &mut total).await?;
+        Ok(total)
+    }
+
+    /// Fetches exact difference requests in bounded continuation
+    /// passes, with the updates gate already held. A fetch that hit
+    /// its slice bound re-requests here; a failed fetch keeps its
+    /// request (and every one behind it) in `incomplete_recovery`
+    /// for resume to re-issue exactly, including cursorless
+    /// channels no stored-state scan can see. Whatever is still
+    /// unfinished at the bound is reported, never claimed recovered.
+    async fn fetch_requests_locked(
+        &self,
+        mut requests: Vec<DifferenceRequest>,
+        total: &mut UpdatesOutcome,
+    ) -> Result<(), ClientError> {
+        let fetcher = match self.inner.difference_fetcher.lock().await.clone() {
+            Some(fetcher) => fetcher,
+            None => Arc::new(LiveDifferenceFetcher {
+                inner: Arc::downgrade(&self.inner),
+            }) as Arc<dyn DifferenceFetcher>,
+        };
         for _pass in 0..=MAX_DIFFERENCE_ROUNDS {
             if requests.is_empty() {
                 break;
             }
             let mut next: Vec<DifferenceRequest> = Vec::new();
-            for request in requests {
-                for batch in fetcher.fetch(request).await? {
-                    let (outcome, _held, batch_requests) =
-                        self.process_pending(Pending::Batch(batch)).await?;
-                    merge_outcome(&mut total, outcome);
-                    for batch_request in batch_requests {
-                        if !next.contains(&batch_request) {
-                            next.push(batch_request);
+            let mut remaining = requests.into_iter();
+            let mut failed = false;
+            for request in &mut remaining {
+                match fetcher.fetch(request).await {
+                    Ok(batches) => {
+                        for batch in batches {
+                            let (outcome, _held, batch_requests) =
+                                self.process_pending(Pending::Batch(batch)).await?;
+                            merge_outcome(total, outcome);
+                            for batch_request in batch_requests {
+                                if !next.contains(&batch_request) {
+                                    next.push(batch_request);
+                                }
+                            }
                         }
+                    }
+                    Err(_) => {
+                        next.push(request);
+                        next.extend(remaining.by_ref());
+                        failed = true;
+                        break;
                     }
                 }
             }
             requests = next;
+            if failed {
+                break;
+            }
         }
         total.incomplete_recovery = requests;
-        Ok(total)
+        Ok(())
     }
 
     /// Terminates an initialized client, mirroring Kurigram's
@@ -2120,7 +2179,29 @@ impl<S: Storage + Send + 'static> Client<S> {
             // recovery emits no Connect for the next attempt to
             // repeat.
             self.connect_inner(generation, false).await?;
-            if self.inner.config.skip_updates || self.inner.config.no_updates {
+            if self.inner.config.skip_updates {
+                // Skipping offline updates on reconnect means the
+                // same fresh getState cursor as at start; keeping
+                // the pre-drop cursor would gap-fetch and replay
+                // everything missed anyway (issue #26 item 3).
+                let state = self.invoke(&updates_fn::GetState {}).await?;
+                let updates_types::State::State {
+                    pts,
+                    qts,
+                    date,
+                    seq,
+                    ..
+                } = state;
+                {
+                    let mut streams = self.inner.streams.lock().await;
+                    let mut storage = self.inner.storage.lock().await;
+                    skip_offline_cursor(&mut *storage, &mut streams, pts, qts, date, seq)?;
+                    storage.save()?;
+                }
+                self.inner.advance_states.lock().await.clear();
+                return Ok(UpdatesOutcome::default());
+            }
+            if self.inner.config.no_updates {
                 return Ok(UpdatesOutcome::default());
             }
             self.recover_gaps_locked(None).await
@@ -2228,9 +2309,17 @@ impl<S: Storage + Send + 'static> Client<S> {
             if outcome.incomplete_recovery.is_empty() || *self.inner.stopping.lock().await {
                 break;
             }
-            match self.recover_gaps(None).await {
-                Ok(next) => outcome = next,
-                Err(_) => break,
+            // Re-issue the exact unfinished requests, not a
+            // stored-state scan: a cursorless channel has no stored
+            // state for recover_gaps to find (issue #26).
+            let requests = std::mem::take(&mut outcome.incomplete_recovery);
+            let _gate = self.inner.updates_gate.lock().await;
+            if self
+                .fetch_requests_locked(requests, &mut outcome)
+                .await
+                .is_err()
+            {
+                break;
             }
         }
         outcome
@@ -2246,7 +2335,14 @@ impl<S: Storage + Send + 'static> Client<S> {
             while let Some(body) = updates_rx.recv().await {
                 // A malformed or gapped container must not kill the pump;
                 // gaps are recorded by the outcome for the catch-up slice.
-                let _ = client.process_updates_body(&body).await;
+                if let Ok(outcome) = client.process_updates_body(&body).await
+                    && !outcome.incomplete_recovery.is_empty()
+                {
+                    // Unfinished recovery (a failed fetch, the round
+                    // bound) is re-issued here in bounded passes,
+                    // not left for unrelated live traffic.
+                    client.resume_incomplete_recovery(outcome).await;
+                }
             }
             // The session's receive loop ended: a dropped transport.
             // Unless a stop is in progress, run Disconnect handlers and
@@ -3675,6 +3771,34 @@ fn merge_outcome(total: &mut UpdatesOutcome, outcome: UpdatesOutcome) {
     total.member_cache_compensated |= outcome.member_cache_compensated;
 }
 
+/// Ping failure accounting for the zombie-transport guard: an I/O
+/// error ends the session at once, two consecutive timeouts end it,
+/// and any success resets the count. Other errors (a malformed pong)
+/// neither prove the transport dead nor reset the timeout count.
+#[derive(Default)]
+struct PingHealth {
+    consecutive_timeouts: u32,
+}
+
+impl PingHealth {
+    /// Records one ping result; true when the session must stop so
+    /// the updates pump triggers Disconnect and reconnection.
+    fn observe(&mut self, result: &Result<(), SessionError>) -> bool {
+        match result {
+            Ok(()) => {
+                self.consecutive_timeouts = 0;
+                false
+            }
+            Err(SessionError::Io(_)) => true,
+            Err(SessionError::Timeout) => {
+                self.consecutive_timeouts += 1;
+                self.consecutive_timeouts >= 2
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// Dispatches one update with handler-panic isolation: a panicking
 /// callback is caught, counted, and routed to error handlers; it stops
 /// only the remaining groups of this update, never the client.
@@ -3844,6 +3968,42 @@ fn seed_common_cursor<S: Storage>(
             stream.state.date = stream.state.date.or(merged.date);
         }
     }
+    Ok(())
+}
+
+/// `skip_updates` cursor reset: the fresh `updates.getState` answer
+/// overwrites the common cursor in storage and memory, and every
+/// channel cursor is dropped, so the first live update after a
+/// restart or reconnect applies instead of gap-fetching and
+/// replaying everything missed while offline (issue #26 item 3).
+/// A channel's next update re-establishes its cursor from itself.
+fn skip_offline_cursor<S: Storage>(
+    storage: &mut S,
+    streams: &mut HashMap<i64, StreamState>,
+    pts: i32,
+    qts: i32,
+    date: i32,
+    seq: i32,
+) -> Result<(), ClientError> {
+    let channel_ids: Vec<i64> = storage
+        .get_update_states(None)?
+        .into_iter()
+        .map(|state| state.id)
+        .filter(|id| *id != 0)
+        .collect();
+    if !channel_ids.is_empty() {
+        storage.delete_update_states(&channel_ids)?;
+    }
+    streams.retain(|id, _| *id == 0);
+    let fresh = UpdateState {
+        id: 0,
+        pts: Some(pts),
+        qts: Some(qts),
+        date: Some(date),
+        seq: Some(seq),
+    };
+    storage.set_update_states(&[fresh])?;
+    streams.insert(0, StreamState::new(fresh));
     Ok(())
 }
 
@@ -4491,6 +4651,85 @@ mod tests {
         seed_common_cursor(&mut storage, &mut streams, 130, 9, 200, 4).unwrap();
         assert_eq!(storage.get_update_states(Some(&[0])).unwrap()[0], complete);
         assert_eq!(streams[&0].state, complete);
+    }
+
+    #[test]
+    fn ping_health_stops_zombie_transport() {
+        let mut health = PingHealth::default();
+        // One timeout is not proof; a success resets the count.
+        assert!(!health.observe(&Err(SessionError::Timeout)));
+        assert!(!health.observe(&Ok(())));
+        assert!(!health.observe(&Err(SessionError::Timeout)));
+        // The second consecutive timeout ends the session so the
+        // pump reconnects instead of waiting on a zombie socket.
+        assert!(health.observe(&Err(SessionError::Timeout)));
+        // An I/O error ends it at once.
+        let mut health = PingHealth::default();
+        assert!(health.observe(&Err(SessionError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        )))));
+        // A malformed pong proves nothing either way.
+        let mut health = PingHealth::default();
+        assert!(!health.observe(&Err(SessionError::Malformed("pong".to_owned()))));
+        assert!(!health.observe(&Err(SessionError::Timeout)));
+        assert!(health.observe(&Err(SessionError::Timeout)));
+    }
+
+    #[test]
+    fn skip_updates_overwrites_stale_cursor_and_drops_channels() {
+        // Issue #26 item 3: with skip_updates the pre-restart cursor
+        // must not survive, or the first live update gap-fetches and
+        // replays everything missed while offline.
+        let channel_stream = ZERO_CHANNEL_ID - 55;
+        let mut storage = seeded_storage(UpdateState {
+            id: 0,
+            pts: Some(100),
+            qts: Some(5),
+            date: Some(100),
+            seq: Some(2),
+        });
+        storage
+            .set_update_states(&[UpdateState {
+                id: channel_stream,
+                pts: Some(50),
+                ..UpdateState::default()
+            }])
+            .unwrap();
+        let mut streams: HashMap<i64, StreamState> = HashMap::new();
+        streams.insert(
+            0,
+            StreamState::new(UpdateState {
+                id: 0,
+                pts: Some(100),
+                qts: Some(5),
+                date: Some(100),
+                seq: Some(2),
+            }),
+        );
+        streams.insert(
+            channel_stream,
+            StreamState::new(UpdateState {
+                id: channel_stream,
+                pts: Some(50),
+                ..UpdateState::default()
+            }),
+        );
+        skip_offline_cursor(&mut storage, &mut streams, 130, 9, 200, 4).unwrap();
+        let stored = storage.get_update_states(None).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0],
+            UpdateState {
+                id: 0,
+                pts: Some(130),
+                qts: Some(9),
+                date: Some(200),
+                seq: Some(4),
+            }
+        );
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[&0].state.pts, Some(130));
     }
 
     #[tokio::test]

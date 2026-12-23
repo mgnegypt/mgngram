@@ -148,7 +148,13 @@
   UpdateChannelParticipant للـ stream صفر، وUpdateChannelTooLong
   من غير pts بيطلب channel difference، وفحوص تقدم الـ difference،
   وحساب مشبع للعدادات ومعرفات الـ peers غير الموثوقة، باختبارات
-  regression فشلت قبل الإصلاح ونجحت بعده.
+  regression فشلت قبل الإصلاح ونجحت بعده. دفعة رقم 26 جزء 2 في
+  PR رقم 32 بالتوازي مع باقي parser رقم 24 عند الميوز التاني، وكل
+  واحد يراجع شغل التاني: ping worker بيوقف الجلسة الزومبي عشان
+  إعادة الاتصال، وskip_updates بيكتب cursor طازة من getState على
+  restart وreconnect ويمسح cursors القنوات، وعزل بانك handlers
+  الـ Disconnect والـ Error، وفشل جلب الـ difference بيبقى طلب
+  قابل لإعادة الإصدار بالظبط بما فيه قناة من غير cursor.
 
 ## المرحلة 6: الـ methods على دفعات
 

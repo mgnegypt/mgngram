@@ -153,10 +153,16 @@ impl Dispatcher {
                     continue;
                 }
                 ran += 1;
-                match (handler.callback)(event) {
-                    Propagation::Stop => return ran,
-                    Propagation::Continue => {}
-                    Propagation::NextGroup => break,
+                // A panicking error handler is isolated per handler:
+                // later error handlers still run, and the exception
+                // path itself never crashes the caller (issue #26).
+                let callback = &mut handler.callback;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(event)
+                })) {
+                    Ok(Propagation::Stop) => return ran,
+                    Ok(Propagation::Continue) | Err(_) => {}
+                    Ok(Propagation::NextGroup) => break,
                 }
             }
         }
@@ -164,8 +170,19 @@ impl Dispatcher {
     }
 
     /// Dispatches a lifecycle event (connect/start/stop/disconnect).
+    /// A panicking lifecycle handler is caught and routed to error
+    /// handlers: a Disconnect panic must never kill the updates pump
+    /// before reconnection is scheduled (issue #26 item 7).
     pub fn dispatch_lifecycle(&mut self, kind: HandlerKind) -> usize {
-        self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
+        })) {
+            Ok(ran) => ran,
+            Err(_) => {
+                self.dispatch_error(&Event::Lifecycle);
+                0
+            }
+        }
     }
 }
 
