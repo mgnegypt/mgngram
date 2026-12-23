@@ -214,25 +214,28 @@ pub struct MessageView {
     pub media_spoiler: bool,
 }
 
-fn media_kind(media: &MessageMedia) -> MediaKind {
+fn media_kind(media: &MessageMedia) -> Option<MediaKind> {
     use mgngram_tl::generated::types::DocumentAttribute;
     match media {
-        MessageMedia::MessageMediaPhoto { .. } => MediaKind::Photo,
-        MessageMedia::MessageMediaGeo { .. } => MediaKind::Location,
-        MessageMedia::MessageMediaGeoLive { .. } => MediaKind::LiveLocation,
-        MessageMedia::MessageMediaContact { .. } => MediaKind::Contact,
-        MessageMedia::MessageMediaWebPage { .. } => MediaKind::WebPage,
-        MessageMedia::MessageMediaVenue { .. } => MediaKind::Venue,
-        MessageMedia::MessageMediaGame { .. } => MediaKind::Game,
-        MessageMedia::MessageMediaInvoice { .. } => MediaKind::Invoice,
-        MessageMedia::MessageMediaPoll { .. } => MediaKind::Poll,
-        MessageMedia::MessageMediaDice { .. } => MediaKind::Dice,
-        MessageMedia::MessageMediaStory { .. } => MediaKind::Story,
-        MessageMedia::MessageMediaGiveaway { .. } => MediaKind::Giveaway,
-        MessageMedia::MessageMediaGiveawayResults { .. } => MediaKind::GiveawayWinners,
-        MessageMedia::MessageMediaPaidMedia { .. } => MediaKind::PaidMedia,
-        MessageMedia::MessageMediaToDo { .. } => MediaKind::Checklist,
-        MessageMedia::MessageMediaWidget { .. } => MediaKind::Widget,
+        // Empty media is no media: a plain text message must not
+        // classify as MediaKind::Other (issue #26 item 11).
+        MessageMedia::MessageMediaEmpty => None,
+        MessageMedia::MessageMediaPhoto { .. } => Some(MediaKind::Photo),
+        MessageMedia::MessageMediaGeo { .. } => Some(MediaKind::Location),
+        MessageMedia::MessageMediaGeoLive { .. } => Some(MediaKind::LiveLocation),
+        MessageMedia::MessageMediaContact { .. } => Some(MediaKind::Contact),
+        MessageMedia::MessageMediaWebPage { .. } => Some(MediaKind::WebPage),
+        MessageMedia::MessageMediaVenue { .. } => Some(MediaKind::Venue),
+        MessageMedia::MessageMediaGame { .. } => Some(MediaKind::Game),
+        MessageMedia::MessageMediaInvoice { .. } => Some(MediaKind::Invoice),
+        MessageMedia::MessageMediaPoll { .. } => Some(MediaKind::Poll),
+        MessageMedia::MessageMediaDice { .. } => Some(MediaKind::Dice),
+        MessageMedia::MessageMediaStory { .. } => Some(MediaKind::Story),
+        MessageMedia::MessageMediaGiveaway { .. } => Some(MediaKind::Giveaway),
+        MessageMedia::MessageMediaGiveawayResults { .. } => Some(MediaKind::GiveawayWinners),
+        MessageMedia::MessageMediaPaidMedia { .. } => Some(MediaKind::PaidMedia),
+        MessageMedia::MessageMediaToDo { .. } => Some(MediaKind::Checklist),
+        MessageMedia::MessageMediaWidget { .. } => Some(MediaKind::Widget),
         MessageMedia::MessageMediaDocument { document, .. } => {
             use mgngram_tl::generated::types::Document;
             if let Document::Document {
@@ -265,39 +268,39 @@ fn media_kind(media: &MessageMedia) -> MediaKind {
                     }
                 }
                 if animated {
-                    return if video_round == Some(true) {
+                    return Some(if video_round == Some(true) {
                         MediaKind::VideoNote
                     } else {
                         MediaKind::Animation
-                    };
+                    });
                 }
                 if sticker {
-                    return MediaKind::Sticker;
+                    return Some(MediaKind::Sticker);
                 }
                 if let Some(round_message) = video_round {
-                    return if round_message {
+                    return Some(if round_message {
                         MediaKind::VideoNote
                     } else {
                         MediaKind::Video
-                    };
+                    });
                 }
                 if let Some(voice) = audio_voice {
-                    return if voice {
+                    return Some(if voice {
                         MediaKind::Voice
                     } else {
                         MediaKind::Audio
-                    };
+                    });
                 }
                 if mime_type.starts_with("video/") {
-                    return MediaKind::Video;
+                    return Some(MediaKind::Video);
                 }
                 if mime_type.starts_with("audio/") {
-                    return MediaKind::Audio;
+                    return Some(MediaKind::Audio);
                 }
             }
-            MediaKind::Document
+            Some(MediaKind::Document)
         }
-        _ => MediaKind::Other,
+        _ => Some(MediaKind::Other),
     }
 }
 
@@ -475,7 +478,7 @@ impl MessageView {
                     out: *out,
                     mentioned: *mentioned,
                     text: message.clone(),
-                    media: media.as_deref().map(media_kind),
+                    media: media.as_deref().and_then(media_kind),
                     service_action: None,
                     reply_to_id,
                     reply_to_story,
@@ -861,7 +864,7 @@ pub fn message_view_of(update: &Update) -> Option<MessageView> {
             sender_chat_id,
             out: *out,
             text: text.clone(),
-            media: media.as_deref().map(media_kind),
+            media: media.as_deref().and_then(media_kind),
             media_spoiler: media.as_deref().is_some_and(media_has_spoiler),
             media_ttl_seconds: media.as_deref().and_then(media_ttl_seconds),
             reply_to_id,
@@ -1021,19 +1024,19 @@ mod tests {
         let animated = DocumentAttribute::DocumentAttributeAnimated;
         assert_eq!(
             media_kind(&document_media(vec![video_attr(false), animated.clone()])),
-            MediaKind::Animation
+            Some(MediaKind::Animation)
         );
         assert_eq!(
             media_kind(&document_media(vec![animated.clone(), video_attr(false)])),
-            MediaKind::Animation
+            Some(MediaKind::Animation)
         );
         assert_eq!(
             media_kind(&document_media(vec![video_attr(true), animated])),
-            MediaKind::VideoNote
+            Some(MediaKind::VideoNote)
         );
         assert_eq!(
             media_kind(&document_media(vec![video_attr(false)])),
-            MediaKind::Video
+            Some(MediaKind::Video)
         );
         assert_eq!(media_ttl_seconds(&document_media(vec![])), Some(15));
     }

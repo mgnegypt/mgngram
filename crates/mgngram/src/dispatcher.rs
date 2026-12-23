@@ -18,10 +18,19 @@ use crate::handlers::{
     Event, Handler, HandlerKind, Propagation, chat_member_view_of, classify, message_view_of,
 };
 
+/// Stable identity of one registered handler, returned by
+/// `Dispatcher::add_handler` and passed to `Dispatcher::remove_handler`.
+/// Ids increase monotonically and are never reused, so removing one
+/// handler can never shift another handler into a stale id's place
+/// (issue #26 item 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HandlerId(u64);
+
 /// Handler groups and the filter context they check against.
 #[derive(Default)]
 pub struct Dispatcher {
-    groups: BTreeMap<i32, Vec<Handler>>,
+    groups: BTreeMap<i32, Vec<(HandlerId, Handler)>>,
+    next_id: u64,
     /// Facts filters need about the account and chats.
     pub context: FilterContext,
 }
@@ -34,22 +43,29 @@ impl Dispatcher {
     }
 
     /// Adds a handler to a group (default group in Kurigram is 0). Returns
-    /// the handler's index inside the group, for later removal.
-    pub fn add_handler(&mut self, handler: Handler, group: i32) -> usize {
-        let handlers = self.groups.entry(group).or_default();
-        handlers.push(handler);
-        handlers.len() - 1
+    /// the handler's stable id, for later removal.
+    pub fn add_handler(&mut self, handler: Handler, group: i32) -> HandlerId {
+        let id = HandlerId(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .expect("handler id space exhausted");
+        self.groups.entry(group).or_default().push((id, handler));
+        id
     }
 
-    /// Removes the handler at `index` in `group`. Returns false when there
-    /// is no such handler.
-    pub fn remove_handler(&mut self, group: i32, index: usize) -> bool {
+    /// Removes the handler with `id` from `group`. Returns false when
+    /// there is no such handler in that group.
+    pub fn remove_handler(&mut self, group: i32, id: HandlerId) -> bool {
         match self.groups.get_mut(&group) {
-            Some(handlers) if index < handlers.len() => {
-                handlers.remove(index);
-                true
-            }
-            _ => false,
+            Some(handlers) => match handlers.iter().position(|(known, _)| *known == id) {
+                Some(index) => {
+                    handlers.remove(index);
+                    true
+                }
+                None => false,
+            },
+            None => false,
         }
     }
 
@@ -78,11 +94,17 @@ impl Dispatcher {
             let Some(handlers) = self.groups.get_mut(&group_id) else {
                 continue;
             };
-            for handler in handlers.iter_mut() {
+            for (_, handler) in handlers.iter_mut() {
                 if handler.kind == HandlerKind::Error {
                     continue;
                 }
                 if handler.kind == HandlerKind::Any && any_ran {
+                    continue;
+                }
+                // `Any` is an update extension: it must never match a
+                // lifecycle dispatch or consume the group ahead of the
+                // real lifecycle handler (issue #26 item 12).
+                if handler.kind == HandlerKind::Any && matches!(raw, Event::Lifecycle) {
                     continue;
                 }
                 let event = if handler.kind == HandlerKind::RawUpdate {
@@ -148,7 +170,7 @@ impl Dispatcher {
             let Some(handlers) = self.groups.get_mut(&group_id) else {
                 continue;
             };
-            for handler in handlers.iter_mut() {
+            for (_, handler) in handlers.iter_mut() {
                 if handler.kind != HandlerKind::Error {
                     continue;
                 }

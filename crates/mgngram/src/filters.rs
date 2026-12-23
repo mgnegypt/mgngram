@@ -358,6 +358,7 @@ pub fn channel() -> Filter {
         get_peer_type(view.chat_id) == Some(PeerType::Channel)
             && !context.supergroup_chat_ids.contains(&view.chat_id)
             && !context.forum_chat_ids.contains(&view.chat_id)
+            && !context.direct_chat_ids.contains(&view.chat_id)
     })
 }
 
