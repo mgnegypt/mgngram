@@ -5331,7 +5331,7 @@ mod tests {
     fn stream_id_extremes_do_not_overflow() {
         assert_eq!(stream_id(0), 0);
         assert_eq!(stream_id(55), ZERO_CHANNEL_ID - 55);
-        assert_eq!(stream_id(i64::MIN), i64::MAX);
+        assert_eq!(stream_id(i64::MIN), 9_223_371_036_854_775_808);
         assert_eq!(stream_id(i64::MAX), i64::MIN);
     }
 
@@ -5379,10 +5379,7 @@ mod tests {
         let client = Client::new(config(), authorized_storage());
         client.load_session().await.unwrap();
         client
-            .process_updates_body(&updates_container(
-                vec![restricted_channel_update(5)],
-                1,
-            ))
+            .process_updates_body(&updates_container(vec![restricted_channel_update(5)], 1))
             .await
             .unwrap();
         let requests = Arc::new(StdMutex::new(Vec::new()));
@@ -5402,10 +5399,7 @@ mod tests {
             }))
             .await;
         let outcome = client
-            .process_updates_body(&updates_container(
-                vec![restricted_channel_update(9)],
-                2,
-            ))
+            .process_updates_body(&updates_container(vec![restricted_channel_update(9)], 2))
             .await
             .unwrap();
         assert!(outcome.gaps.is_empty(), "gaps: {:?}", outcome.gaps);

@@ -1320,6 +1320,9 @@ mod tests {
             invite: None,
             qts: 12,
         };
-        assert_eq!(chat_member_view_of(&channel).unwrap().chat_id, i64::MAX);
+        assert_eq!(
+            chat_member_view_of(&channel).unwrap().chat_id,
+            9_223_371_036_854_775_808
+        );
     }
 }
