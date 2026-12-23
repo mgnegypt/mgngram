@@ -266,7 +266,7 @@ fn is_probable_prime(n: &BigUint) -> bool {
 }
 
 /// Validates server-supplied SRP parameters before use: `p` must be
-/// a 256-byte 2048-bit safe prime, `g` a valid MTProto generator
+/// a 256-byte 2048-bit safe prime, `g` a valid `MTProto` generator
 /// (2..=7 and a quadratic residue mod `p`, so it generates the
 /// order-`(p-1)/2` subgroup), and `srp_B` must satisfy
 /// `0 < B < p`. Returns `(p, g, B padded to 256 bytes)`; the padded
@@ -280,23 +280,22 @@ fn validate_srp_params(
     if p_bytes.len() != 256 || p_bytes[0] & 0x80 == 0 {
         return None;
     }
+    if !(2..=7).contains(&g) || b_bytes.len() > 256 {
+        return None;
+    }
     let p = BigUint::from_bytes_be(p_bytes);
+    let b_value = BigUint::from_bytes_be(b_bytes);
+    if b_value.bits() == 0 || b_value >= p {
+        return None;
+    }
+    // The safe-prime check is the expensive part; run it only after
+    // the cheap range checks above have passed.
     let q = (&p - BigUint::from(1u8)) / BigUint::from(2u8);
     if !is_probable_prime(&p) || !is_probable_prime(&q) {
         return None;
     }
-    if !(2..=7).contains(&g) {
-        return None;
-    }
     let g_value = BigUint::from(u32::try_from(g).ok()?);
     if g_value.modpow(&q, &p).bits() != 1 {
-        return None;
-    }
-    if b_bytes.len() > 256 {
-        return None;
-    }
-    let b_value = BigUint::from_bytes_be(b_bytes);
-    if b_value.bits() == 0 || b_value >= p {
         return None;
     }
     Some((p, g_value, to_256(&b_value)?))
@@ -473,7 +472,9 @@ mod tests {
         let prime = crate::crypto::prime::dh_prime_bytes();
         let check = compute_password_check(&password_with(prime, 3, vec![2]), "pw")
             .expect("valid SRP parameters");
-        let InputCheckPasswordSRP::InputCheckPasswordSRP { srp_id, A, M1 } = check;
+        let InputCheckPasswordSRP::InputCheckPasswordSRP { srp_id, A, M1 } = check else {
+            panic!("expected InputCheckPasswordSRP variant");
+        };
         assert_eq!(srp_id, 42);
         assert_eq!(A.len(), 256);
         assert_eq!(M1.len(), 32);
