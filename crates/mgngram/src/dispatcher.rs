@@ -157,9 +157,7 @@ impl Dispatcher {
                 // later error handlers still run, and the exception
                 // path itself never crashes the caller (issue #26).
                 let callback = &mut handler.callback;
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    callback(event)
-                })) {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event))) {
                     Ok(Propagation::Stop) => return ran,
                     Ok(Propagation::Continue) | Err(_) => {}
                     Ok(Propagation::NextGroup) => break,
