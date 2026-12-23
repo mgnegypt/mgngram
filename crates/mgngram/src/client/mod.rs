@@ -5907,7 +5907,7 @@ mod tests {
             }))
             .await;
         let resumed = client.resume_incomplete_recovery(outcome).await;
-        assert!(resumed.incomplete_recovery.is_empty());
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
         assert_eq!(
             requests.lock().unwrap().as_slice(),
             [DifferenceRequest::Channel {
