@@ -635,6 +635,13 @@ struct Inner<S: Storage> {
     /// redelivered difference batch is idempotent: no handler
     /// redelivery, no peer-fact flip back, no cache flip back.
     advance_states: Mutex<HashMap<i64, UpdateState>>,
+    /// Difference requests still unfinished, owned by the client
+    /// itself: an outcome carrying them can be dropped by its caller
+    /// (start, the pump, a reconnect spawn), and a cursorless
+    /// channel request has no stored state a later scan could find,
+    /// so the leftover lives here until a resume pass completes it
+    /// or a `skip_updates` reset discards it (issue #26).
+    incomplete_recovery: Mutex<Vec<DifferenceRequest>>,
     /// Serializes cursor selection, difference fetching and batch
     /// application across the updates pump, startup recovery and any
     /// concurrent `recover_gaps` call, so two recoveries can never
@@ -698,6 +705,7 @@ impl<S: Storage + Send + 'static> Client<S> {
                 difference_fetcher: Mutex::new(None),
                 member_cache: Mutex::new(MemberCache::default()),
                 advance_states: Mutex::new(HashMap::new()),
+                incomplete_recovery: Mutex::new(Vec::new()),
                 updates_gate: Mutex::new(()),
             }),
         }
@@ -1149,6 +1157,11 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// [`ClientError::ConnectionState`] when the session still needs
     /// authorization (the client is left connected for that step).
     pub async fn start(&self) -> Result<(), ClientError> {
+        // The updates gate spans connect, the getState snapshot and
+        // the cursor reset: the pump starts inside connect, and a
+        // container it delivered while getState was in flight must
+        // not be rolled back by the older snapshot (issue #26).
+        let gate = self.inner.updates_gate.lock().await;
         let authorized = self.connect().await?;
         if !authorized {
             return Err(ClientError::ConnectionState(
@@ -1178,7 +1191,11 @@ impl<S: Storage + Send + 'static> Client<S> {
         }
         if self.inner.config.skip_updates {
             self.inner.advance_states.lock().await.clear();
+            // Skipping offline updates discards any unfinished
+            // recovery from before the reset with it.
+            self.inner.incomplete_recovery.lock().await.clear();
         }
+        drop(gate);
         self.initialize().await?;
         self.inner
             .dispatcher
@@ -1187,8 +1204,11 @@ impl<S: Storage + Send + 'static> Client<S> {
             .dispatch_lifecycle(HandlerKind::Start);
         if !self.inner.config.skip_updates && !self.inner.config.no_updates {
             // Kurigram's dispatcher start recovers gaps after the start
-            // handler, when offline updates are not skipped.
-            self.recover_gaps(None).await?;
+            // handler, when offline updates are not skipped. The
+            // outcome is consumed, not dropped: unfinished requests
+            // resume here and stay client-owned if they still fail.
+            let outcome = self.recover_gaps(None).await?;
+            self.resume_incomplete_recovery(outcome).await;
         }
         Ok(())
     }
@@ -1388,6 +1408,10 @@ impl<S: Storage + Send + 'static> Client<S> {
         let _gate = self.inner.updates_gate.lock().await;
         let mut total = UpdatesOutcome::default();
         let mut pending: Vec<Pending> = vec![Pending::Body(body.to_vec())];
+        // Requests whose fetch already succeeded in this call: their
+        // streams leave the client-owned leftover only once their
+        // batches applied, and they return to it if applying fails.
+        let mut completed_fetches: Vec<DifferenceRequest> = Vec::new();
         for round in 0..=MAX_DIFFERENCE_ROUNDS {
             let mut held: Vec<Pending> = Vec::new();
             let mut requests: Vec<DifferenceRequest> = Vec::new();
@@ -1396,16 +1420,26 @@ impl<S: Storage + Send + 'static> Client<S> {
             // round bound is reached stays reported.
             total.gaps.clear();
             for item in pending {
-                let (outcome, item_held, item_requests) = self.process_pending(item).await?;
-                merge_outcome(&mut total, outcome);
-                held.extend(item_held);
-                for request in item_requests {
-                    if !requests.contains(&request) {
-                        requests.push(request);
+                match self.process_pending(item).await {
+                    Ok((outcome, item_held, item_requests)) => {
+                        merge_outcome(&mut total, outcome);
+                        held.extend(item_held);
+                        merge_difference_requests(&mut requests, item_requests);
+                    }
+                    Err(error) => {
+                        // Applying failed partway: the requests seen
+                        // so far and the ones whose batches were
+                        // still queued stay unfinished client-side.
+                        let mut unfinished = requests;
+                        merge_difference_requests(&mut unfinished, completed_fetches);
+                        self.remember_incomplete_recovery(&unfinished).await;
+                        return Err(error);
                     }
                 }
             }
             if requests.is_empty() {
+                self.forget_completed_recovery(&completed_fetches, &[])
+                    .await;
                 return Ok(total);
             }
             if round == MAX_DIFFERENCE_ROUNDS {
@@ -1413,6 +1447,10 @@ impl<S: Storage + Send + 'static> Client<S> {
                 // unfinished instead of fetching past the bound or
                 // claiming recovery.
                 total.incomplete_recovery = requests;
+                self.remember_incomplete_recovery(&total.incomplete_recovery)
+                    .await;
+                self.forget_completed_recovery(&completed_fetches, &total.incomplete_recovery)
+                    .await;
                 return Ok(total);
             }
             // Catch-up compensation: a gap or too-long signal means
@@ -1428,27 +1466,51 @@ impl<S: Storage + Send + 'static> Client<S> {
             // difference itself is the work, so it still fetches.
             let fetcher = self.inner.difference_fetcher.lock().await.clone();
             let Some(fetcher) = fetcher else {
+                total.incomplete_recovery = requests;
+                self.remember_incomplete_recovery(&total.incomplete_recovery)
+                    .await;
                 return Ok(total);
             };
             let mut next: Vec<Pending> = Vec::new();
+            let mut round_fetches: Vec<DifferenceRequest> = Vec::new();
             let mut remaining = requests.into_iter();
             for request in &mut remaining {
-                if let Ok(batches) = fetcher.fetch(request).await {
-                    for batch in batches {
-                        next.push(Pending::Batch(batch));
+                match fetcher.fetch(request).await {
+                    Ok(batches) => {
+                        round_fetches.push(request);
+                        for batch in batches {
+                            next.push(Pending::Batch(batch));
+                        }
                     }
-                } else {
-                    // A failed fetch is retryable work, never a
-                    // lost request: this request and every one
-                    // behind it stay reported unfinished, and
-                    // resume re-issues them exactly, including
-                    // cursorless channels no stored-state scan
-                    // can see (issue #26, CodeRabbit finding).
-                    total.incomplete_recovery.push(request);
-                    total.incomplete_recovery.extend(remaining);
-                    return Ok(total);
+                    Err(error) => {
+                        // A failed fetch is retryable work, never a
+                        // lost request: the requests already fetched
+                        // this round (their batches are unapplied),
+                        // this one and every one behind it stay
+                        // unfinished, and resume re-issues them
+                        // exactly, including cursorless channels no
+                        // stored-state scan can see (issue #26). A
+                        // terminal auth failure still propagates: it
+                        // is not a gap to retry past.
+                        let mut unfinished = round_fetches;
+                        merge_difference_requests(&mut unfinished, [request]);
+                        merge_difference_requests(&mut unfinished, remaining);
+                        total.incomplete_recovery = unfinished;
+                        self.remember_incomplete_recovery(&total.incomplete_recovery)
+                            .await;
+                        self.forget_completed_recovery(
+                            &completed_fetches,
+                            &total.incomplete_recovery,
+                        )
+                        .await;
+                        if is_terminal_fetch_error(&error) {
+                            return Err(error);
+                        }
+                        return Ok(total);
+                    }
                 }
             }
+            completed_fetches.extend(round_fetches);
             // Difference first, then the held updates in their order.
             next.extend(held);
             pending = next;
@@ -1749,7 +1811,11 @@ impl<S: Storage + Send + 'static> Client<S> {
     /// request (and every one behind it) in `incomplete_recovery`
     /// for resume to re-issue exactly, including cursorless
     /// channels no stored-state scan can see. Whatever is still
-    /// unfinished at the bound is reported, never claimed recovered.
+    /// unfinished at the bound is reported, never claimed recovered,
+    /// and stays in client-owned state until a later pass completes
+    /// it. A terminal auth failure propagates instead of reporting
+    /// retryable success, so the reconnect loop can end in its
+    /// declared re-authorization state.
     async fn fetch_requests_locked(
         &self,
         mut requests: Vec<DifferenceRequest>,
@@ -1761,39 +1827,171 @@ impl<S: Storage + Send + 'static> Client<S> {
                 inner: Arc::downgrade(&self.inner),
             }) as Arc<dyn DifferenceFetcher>,
         };
+        let mut completed: Vec<DifferenceRequest> = Vec::new();
         for _pass in 0..=MAX_DIFFERENCE_ROUNDS {
             if requests.is_empty() {
                 break;
             }
+            // Captured requests go stale while they wait: reconcile
+            // each against the confirmed cursor under the gate, so
+            // live progress is never replayed (issue #26).
+            requests = match self.reconcile_difference_requests(&requests).await {
+                Ok(reconciled) => reconciled,
+                Err(error) => {
+                    total.incomplete_recovery = requests;
+                    self.remember_incomplete_recovery(&total.incomplete_recovery)
+                        .await;
+                    return Err(error);
+                }
+            };
             let mut next: Vec<DifferenceRequest> = Vec::new();
             let mut remaining = requests.into_iter();
-            let mut failed = false;
             for request in &mut remaining {
-                if let Ok(batches) = fetcher.fetch(request).await {
-                    for batch in batches {
-                        let (outcome, _held, batch_requests) =
-                            self.process_pending(Pending::Batch(batch)).await?;
-                        merge_outcome(total, outcome);
-                        for batch_request in batch_requests {
-                            if !next.contains(&batch_request) {
-                                next.push(batch_request);
+                match fetcher.fetch(request).await {
+                    Ok(batches) => {
+                        let mut batch_requests_all: Vec<DifferenceRequest> = Vec::new();
+                        for batch in batches {
+                            match self.process_pending(Pending::Batch(batch)).await {
+                                Ok((outcome, _held, batch_requests)) => {
+                                    merge_outcome(total, outcome);
+                                    merge_difference_requests(&mut next, batch_requests.clone());
+                                    merge_difference_requests(
+                                        &mut batch_requests_all,
+                                        batch_requests,
+                                    );
+                                }
+                                Err(error) => {
+                                    // The batch did not apply: this
+                                    // request, the continuations
+                                    // already queued and every request
+                                    // behind it stay unfinished.
+                                    let mut unfinished = next;
+                                    merge_difference_requests(&mut unfinished, [request]);
+                                    merge_difference_requests(&mut unfinished, remaining.by_ref());
+                                    total.incomplete_recovery = unfinished;
+                                    self.remember_incomplete_recovery(&total.incomplete_recovery)
+                                        .await;
+                                    self.forget_completed_recovery(
+                                        &completed,
+                                        &total.incomplete_recovery,
+                                    )
+                                    .await;
+                                    return Err(error);
+                                }
                             }
                         }
+                        if batch_requests_all.is_empty() {
+                            completed.push(request);
+                        }
                     }
-                } else {
-                    next.push(request);
-                    next.extend(remaining.by_ref());
-                    failed = true;
-                    break;
+                    Err(error) => {
+                        let mut unfinished = next;
+                        merge_difference_requests(&mut unfinished, [request]);
+                        merge_difference_requests(&mut unfinished, remaining.by_ref());
+                        total.incomplete_recovery = unfinished;
+                        self.remember_incomplete_recovery(&total.incomplete_recovery)
+                            .await;
+                        self.forget_completed_recovery(&completed, &total.incomplete_recovery)
+                            .await;
+                        if is_terminal_fetch_error(&error) {
+                            return Err(error);
+                        }
+                        // `total.incomplete_recovery` already carries
+                        // the unfinished requests from the failure.
+                        return Ok(());
+                    }
                 }
             }
             requests = next;
-            if failed {
-                break;
-            }
         }
         total.incomplete_recovery = requests;
+        self.remember_incomplete_recovery(&total.incomplete_recovery)
+            .await;
+        self.forget_completed_recovery(&completed, &total.incomplete_recovery)
+            .await;
         Ok(())
+    }
+
+    /// Reconciles captured difference requests with the confirmed
+    /// stored cursors, gate already held: a request captured at an
+    /// older pts fetches from the confirmed one instead, so updates
+    /// live delivery already confirmed are not replayed. A
+    /// cursorless channel request (pts 0) is preserved exactly: it
+    /// is the too-long recovery itself, and a cursor a later live
+    /// update established does not prove the missed range arrived.
+    async fn reconcile_difference_requests(
+        &self,
+        requests: &[DifferenceRequest],
+    ) -> Result<Vec<DifferenceRequest>, ClientError> {
+        let states = self.inner.storage.lock().await.get_update_states(None)?;
+        let confirmed = |id: i64| {
+            states
+                .iter()
+                .find(|state| state.id == id)
+                .and_then(|state| state.pts.map(|pts| (pts, state)))
+        };
+        let mut reconciled: Vec<DifferenceRequest> = Vec::new();
+        for &request in requests {
+            let request = match request {
+                DifferenceRequest::Common { pts, qts, date } => match confirmed(0) {
+                    Some((have, state)) if have > pts => DifferenceRequest::Common {
+                        pts: have,
+                        qts: state.qts.unwrap_or(qts),
+                        date: state.date.unwrap_or(date),
+                    },
+                    _ => request,
+                },
+                DifferenceRequest::Channel { channel_id, pts } if pts > 0 => {
+                    match confirmed(stream_id(channel_id)) {
+                        Some((have, _)) if have > pts => DifferenceRequest::Channel {
+                            channel_id,
+                            pts: have,
+                        },
+                        _ => request,
+                    }
+                }
+                _ => request,
+            };
+            merge_difference_requests(&mut reconciled, [request]);
+        }
+        Ok(reconciled)
+    }
+
+    /// Keeps unfinished requests in client-owned state, one per
+    /// stream, the widest request for that stream.
+    async fn remember_incomplete_recovery(&self, requests: &[DifferenceRequest]) {
+        if requests.is_empty() {
+            return;
+        }
+        let mut held = self.inner.incomplete_recovery.lock().await;
+        merge_difference_requests(&mut held, requests.iter().copied());
+    }
+
+    /// Drops completed streams from the client-owned leftover,
+    /// keeping any stream that is unfinished again in the same pass.
+    async fn forget_completed_recovery(
+        &self,
+        completed: &[DifferenceRequest],
+        unfinished: &[DifferenceRequest],
+    ) {
+        if completed.is_empty() {
+            return;
+        }
+        let mut held = self.inner.incomplete_recovery.lock().await;
+        held.retain(|request| {
+            let stream = difference_request_stream(request);
+            !completed
+                .iter()
+                .any(|done| difference_request_covers(done, request))
+                || unfinished
+                    .iter()
+                    .any(|open| difference_request_stream(open) == stream)
+        });
+    }
+
+    /// Whether client-owned unfinished recovery is waiting.
+    async fn has_incomplete_recovery(&self) -> bool {
+        !self.inner.incomplete_recovery.lock().await.is_empty()
     }
 
     /// Terminates an initialized client, mirroring Kurigram's
@@ -2193,6 +2391,9 @@ impl<S: Storage + Send + 'static> Client<S> {
                     storage.save()?;
                 }
                 self.inner.advance_states.lock().await.clear();
+                // Skipping offline updates discards any unfinished
+                // recovery from before the reset with it.
+                self.inner.incomplete_recovery.lock().await.clear();
                 return Ok(UpdatesOutcome::default());
             }
             if self.inner.config.no_updates {
@@ -2295,17 +2496,27 @@ impl<S: Storage + Send + 'static> Client<S> {
 
     /// Resumes an unfinished recovery after an automatic reconnect,
     /// in bounded extra passes, so missed updates are not left
-    /// undelivered until unrelated live traffic arrives. Whatever
-    /// is still unfinished at the bound stays reported in the
-    /// returned outcome.
+    /// undelivered until unrelated live traffic arrives. The
+    /// client-owned leftover joins whatever the caller's outcome
+    /// carries, so a dropped outcome loses nothing; whatever is
+    /// still unfinished at the bound stays reported in the returned
+    /// outcome and back in client-owned state for the next
+    /// container or reconnect.
     async fn resume_incomplete_recovery(&self, mut outcome: UpdatesOutcome) -> UpdatesOutcome {
+        let mut merged = std::mem::take(&mut *self.inner.incomplete_recovery.lock().await);
+        merge_difference_requests(
+            &mut merged,
+            std::mem::take(&mut outcome.incomplete_recovery),
+        );
+        outcome.incomplete_recovery = merged;
         for _ in 0..MAX_DIFFERENCE_ROUNDS {
             if outcome.incomplete_recovery.is_empty() || *self.inner.stopping.lock().await {
                 break;
             }
             // Re-issue the exact unfinished requests, not a
             // stored-state scan: a cursorless channel has no stored
-            // state for recover_gaps to find (issue #26).
+            // state for recover_gaps to find (issue #26). Each pass
+            // reconciles them with confirmed state under the gate.
             let requests = std::mem::take(&mut outcome.incomplete_recovery);
             let _gate = self.inner.updates_gate.lock().await;
             if self
@@ -2316,6 +2527,8 @@ impl<S: Storage + Send + 'static> Client<S> {
                 break;
             }
         }
+        self.remember_incomplete_recovery(&outcome.incomplete_recovery)
+            .await;
         outcome
     }
 
@@ -2330,11 +2543,13 @@ impl<S: Storage + Send + 'static> Client<S> {
                 // A malformed or gapped container must not kill the pump;
                 // gaps are recorded by the outcome for the catch-up slice.
                 if let Ok(outcome) = client.process_updates_body(&body).await
-                    && !outcome.incomplete_recovery.is_empty()
+                    && (!outcome.incomplete_recovery.is_empty()
+                        || client.has_incomplete_recovery().await)
                 {
                     // Unfinished recovery (a failed fetch, the round
-                    // bound) is re-issued here in bounded passes,
-                    // not left for unrelated live traffic.
+                    // bound, or a client-owned leftover from an
+                    // earlier pass) is re-issued here in bounded
+                    // passes, not left for unrelated live traffic.
                     client.resume_incomplete_recovery(outcome).await;
                 }
             }
@@ -3765,6 +3980,77 @@ fn merge_outcome(total: &mut UpdatesOutcome, outcome: UpdatesOutcome) {
     total.member_cache_compensated |= outcome.member_cache_compensated;
 }
 
+/// The stream a difference request recovers: 0 for the common
+/// stream (a too-long signal is the same stream's full difference),
+/// the offset channel id for a channel stream.
+fn difference_request_stream(request: &DifferenceRequest) -> i64 {
+    match request {
+        DifferenceRequest::Common { .. } | DifferenceRequest::TooLong => 0,
+        DifferenceRequest::Channel { channel_id, .. } => stream_id(*channel_id),
+    }
+}
+
+/// Whether completing `candidate` also completes `held`: the same
+/// stream fetched from an earlier or equal position covers the
+/// later request, and a too-long full difference covers the common
+/// stream. A narrower fetch never covers a wider held request, so
+/// a cursorless channel recovery survives a later-cursor fetch.
+fn difference_request_covers(candidate: &DifferenceRequest, held: &DifferenceRequest) -> bool {
+    match (candidate, held) {
+        (
+            DifferenceRequest::TooLong,
+            DifferenceRequest::Common { .. } | DifferenceRequest::TooLong,
+        ) => true,
+        (
+            DifferenceRequest::Common { pts: candidate, .. },
+            DifferenceRequest::Common { pts: held, .. },
+        ) => candidate <= held,
+        (
+            DifferenceRequest::Channel {
+                channel_id: candidate_id,
+                pts: candidate,
+            },
+            DifferenceRequest::Channel {
+                channel_id: held_id,
+                pts: held,
+            },
+        ) => candidate_id == held_id && candidate <= held,
+        _ => false,
+    }
+}
+
+/// Merges difference requests into `into`, one per stream, keeping
+/// the widest request for that stream: a second request adds no
+/// work the wider one does not already cover.
+fn merge_difference_requests(
+    into: &mut Vec<DifferenceRequest>,
+    requests: impl IntoIterator<Item = DifferenceRequest>,
+) {
+    for request in requests {
+        let stream = difference_request_stream(&request);
+        match into
+            .iter_mut()
+            .find(|held| difference_request_stream(held) == stream)
+        {
+            Some(existing) => {
+                if difference_request_covers(&request, existing)
+                    && !difference_request_covers(existing, &request)
+                {
+                    *existing = request;
+                }
+            }
+            None => into.push(request),
+        }
+    }
+}
+
+/// Whether a difference fetch failure is a terminal authentication
+/// failure: it propagates to the caller instead of reporting
+/// retryable incomplete recovery (issue #26).
+fn is_terminal_fetch_error(error: &ClientError) -> bool {
+    matches!(error, ClientError::Session(session) if is_terminal_auth_error(session))
+}
+
 /// Ping failure accounting for the zombie-transport guard: an I/O
 /// error ends the session at once, two consecutive timeouts end it,
 /// and any success resets the count. Other errors (a malformed pong)
@@ -3971,6 +4257,9 @@ fn seed_common_cursor<S: Storage>(
 /// restart or reconnect applies instead of gap-fetching and
 /// replaying everything missed while offline (issue #26 item 3).
 /// A channel's next update re-establishes its cursor from itself.
+/// Confirmed progress past the snapshot is never rolled back: a
+/// live update delivered after the snapshot was taken stays
+/// confirmed, or recovery would replay it.
 fn skip_offline_cursor<S: Storage>(
     storage: &mut S,
     streams: &mut HashMap<i64, StreamState>,
@@ -3979,22 +4268,31 @@ fn skip_offline_cursor<S: Storage>(
     date: i32,
     seq: i32,
 ) -> Result<(), ClientError> {
-    let channel_ids: Vec<i64> = storage
-        .get_update_states(None)?
-        .into_iter()
+    let stored = storage.get_update_states(None)?;
+    let channel_ids: Vec<i64> = stored
+        .iter()
         .map(|state| state.id)
         .filter(|id| *id != 0)
         .collect();
     if !channel_ids.is_empty() {
         storage.delete_update_states(&channel_ids)?;
     }
+    let confirmed = stored.into_iter().find(|state| state.id == 0);
+    let in_memory = streams.get(&0).map(|stream| stream.state);
+    let newest = |field: fn(&UpdateState) -> Option<i32>| {
+        [confirmed.as_ref(), in_memory.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(field)
+            .max()
+    };
     streams.retain(|id, _| *id == 0);
     let fresh = UpdateState {
         id: 0,
-        pts: Some(pts),
-        qts: Some(qts),
-        date: Some(date),
-        seq: Some(seq),
+        pts: Some(newest(|state| state.pts).map_or(pts, |have| have.max(pts))),
+        qts: Some(newest(|state| state.qts).map_or(qts, |have| have.max(qts))),
+        date: Some(newest(|state| state.date).map_or(date, |have| have.max(date))),
+        seq: Some(newest(|state| state.seq).map_or(seq, |have| have.max(seq))),
     };
     storage.set_update_states(&[fresh])?;
     streams.insert(0, StreamState::new(fresh));
@@ -6161,9 +6459,7 @@ mod tests {
             let fail_channel = self.fail_channel;
             Box::pin(async move {
                 match request {
-                    DifferenceRequest::Channel { channel_id, .. }
-                        if channel_id == fail_channel =>
-                    {
+                    DifferenceRequest::Channel { channel_id, .. } if channel_id == fail_channel => {
                         Err(ClientError::ConnectionState("difference fetch failed"))
                     }
                     DifferenceRequest::Channel { channel_id, .. } => {

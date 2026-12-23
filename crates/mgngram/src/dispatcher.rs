@@ -64,8 +64,12 @@ impl Dispatcher {
     /// `Any` handlers match regardless, in the same group order, so a raw
     /// handler and a message handler in one group compete for that group
     /// exactly like Kurigram, and `Any` runs at most once per update.
-    fn dispatch_pass(&mut self, classified: Option<&(HandlerKind, Event)>, raw: &Event) -> usize {
-        let mut ran = 0;
+    fn dispatch_pass(
+        &mut self,
+        classified: Option<&(HandlerKind, Event)>,
+        raw: &Event,
+        ran: &mut usize,
+    ) {
         // The `Any` extension runs exactly once per update, across all
         // groups, not once per group.
         let mut any_ran = false;
@@ -100,18 +104,17 @@ impl Dispatcher {
                 {
                     continue;
                 }
-                ran += 1;
+                *ran += 1;
                 if handler.kind == HandlerKind::Any {
                     any_ran = true;
                 }
                 match (handler.callback)(event) {
-                    Propagation::Stop => return ran,
+                    Propagation::Stop => return,
                     Propagation::Continue => {}
                     Propagation::NextGroup => break,
                 }
             }
         }
-        ran
     }
 
     /// Dispatches one raw TL update in a single group-ordered pass: raw
@@ -130,7 +133,9 @@ impl Dispatcher {
             };
             (kind, event)
         });
-        self.dispatch_pass(classified.as_ref(), &raw)
+        let mut ran = 0;
+        self.dispatch_pass(classified.as_ref(), &raw, &mut ran);
+        ran
     }
 
     /// Dispatches an error to error handlers only, Kurigram's exception
@@ -147,10 +152,18 @@ impl Dispatcher {
                 if handler.kind != HandlerKind::Error {
                     continue;
                 }
-                if let Some(filter) = &handler.filter
-                    && !filter.check(&self.context, event)
-                {
-                    continue;
+                // A panicking filter is isolated the same way as a
+                // panicking callback and counts as no match: the
+                // exception path must never unwind into the pump
+                // before reconnection is scheduled (issue #26).
+                if let Some(filter) = &handler.filter {
+                    let context = &self.context;
+                    let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        filter.check(context, event)
+                    }));
+                    if !matches!(passes, Ok(true)) {
+                        continue;
+                    }
                 }
                 ran += 1;
                 // A panicking error handler is isolated per handler:
@@ -172,14 +185,16 @@ impl Dispatcher {
     /// handlers: a Disconnect panic must never kill the updates pump
     /// before reconnection is scheduled (issue #26 item 7).
     pub fn dispatch_lifecycle(&mut self, kind: HandlerKind) -> usize {
-        if let Ok(ran) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
-        })) {
-            ran
-        } else {
+        // The counter lives outside the unwind boundary, so a panic
+        // still reports the callbacks that ran before it.
+        let mut ran = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle, &mut ran);
+        }));
+        if result.is_err() {
             self.dispatch_error(&Event::Lifecycle);
-            0
         }
+        ran
     }
 }
 
