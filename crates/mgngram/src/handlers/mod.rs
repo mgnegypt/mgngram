@@ -1293,4 +1293,33 @@ mod tests {
         assert_eq!(view.new_status, Some("banned"));
         assert_eq!(view.new_is_member, Some(false));
     }
+
+    #[test]
+    fn extreme_peer_ids_do_not_overflow() {
+        // Untrusted peer ids at the i64 edges must not panic in
+        // debug builds or wrap in release builds.
+        let basic = Update::UpdateChatParticipant {
+            chat_id: i64::MIN,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 12,
+        };
+        assert_eq!(chat_member_view_of(&basic).unwrap().chat_id, i64::MAX);
+        let channel = Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: i64::MIN,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 12,
+        };
+        assert_eq!(chat_member_view_of(&channel).unwrap().chat_id, i64::MAX);
+    }
 }

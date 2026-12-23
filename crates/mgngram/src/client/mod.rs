@@ -3220,7 +3220,9 @@ struct ChannelDifferenceStep {
 fn channel_difference_step(
     diff: updates_types::ChannelDifference,
     channel_id: i64,
+    start_pts: i32,
 ) -> Result<ChannelDifferenceStep, ClientError> {
+    let _ = start_pts;
     let id = stream_id(channel_id);
     match diff {
         updates_types::ChannelDifference::ChannelDifferenceEmpty { pts, .. } => {
@@ -3470,7 +3472,7 @@ impl<S: Storage + Send + 'static> LiveDifferenceFetcher<S> {
                 }
                 Err(error) => return Err(error),
             };
-            let step = channel_difference_step(diff, channel_id)?;
+            let step = channel_difference_step(diff, channel_id, pts)?;
             batches.extend(step.batches);
             match step.next_pts {
                 Some(next_pts) => pts = next_pts,
@@ -5258,6 +5260,7 @@ mod tests {
                 users: vec![],
             },
             55,
+            10,
         )
         .unwrap();
         assert_eq!(step.next_pts, Some(20));
@@ -5268,9 +5271,152 @@ mod tests {
                 timeout: None,
             },
             55,
+            10,
         )
         .unwrap();
         assert!(step.next_pts.is_none());
+    }
+
+    #[test]
+    fn difference_progress_checks() {
+        // A slice advancing only qts still made progress: aborting
+        // here lost the rest of the catch-up.
+        let qts_only = common_difference_step(
+            updates_types::Difference::DifferenceSlice {
+                topics: None,
+                new_messages: vec![],
+                new_encrypted_messages: vec![],
+                other_updates: vec![],
+                chats: vec![],
+                users: vec![],
+                intermediate_state: Box::new(updates_types::State::State {
+                    pts: 101,
+                    qts: 7,
+                    date: 11,
+                    seq: 4,
+                    unread_count: 0,
+                }),
+            },
+            (101, 6, 9),
+        );
+        assert_eq!(qts_only.next, Some((101, 7, 11)));
+        // Too-long at or behind the start made no progress: fetching
+        // again from the same position loops on redundant RPCs.
+        let stuck = common_difference_step(
+            updates_types::Difference::DifferenceTooLong { pts: 101 },
+            (101, 6, 9),
+        );
+        assert!(stuck.next.is_none());
+        // A non-final channel difference that does not advance pts
+        // ends the loop the same way.
+        let channel_stuck = channel_difference_step(
+            updates_types::ChannelDifference::ChannelDifference {
+                r#final: false,
+                pts: 20,
+                timeout: None,
+                topics: None,
+                new_messages: vec![],
+                other_updates: vec![],
+                chats: vec![],
+                users: vec![],
+            },
+            55,
+            20,
+        )
+        .unwrap();
+        assert!(channel_stuck.next_pts.is_none());
+    }
+
+    #[test]
+    fn stream_id_extremes_do_not_overflow() {
+        assert_eq!(stream_id(0), 0);
+        assert_eq!(stream_id(55), ZERO_CHANNEL_ID - 55);
+        assert_eq!(stream_id(i64::MIN), i64::MAX);
+        assert_eq!(stream_id(i64::MAX), i64::MIN);
+    }
+
+    #[tokio::test]
+    async fn channel_too_long_without_pts_requests_channel_difference() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: ZERO_CHANNEL_ID - 55,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let body = updates_container(
+            vec![Update::UpdateChannelTooLong {
+                channel_id: 55,
+                pts: None,
+                last_msg_id: None,
+                last_msg_date: None,
+            }],
+            1,
+        );
+        client.process_updates_body(&body).await.unwrap();
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_participant_qts_gap_requests_common_difference() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .process_updates_body(&updates_container(
+                vec![restricted_channel_update(5)],
+                1,
+            ))
+            .await
+            .unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        qts: Some(8),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let outcome = client
+            .process_updates_body(&updates_container(
+                vec![restricted_channel_update(9)],
+                2,
+            ))
+            .await
+            .unwrap();
+        assert!(outcome.gaps.is_empty(), "gaps: {:?}", outcome.gaps);
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Common {
+                pts: 0,
+                qts: 5,
+                date: 1_700_000_100,
+            }]
+        );
     }
 
     #[tokio::test]

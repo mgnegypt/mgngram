@@ -861,4 +861,57 @@ mod tests {
         );
         assert_eq!(stream.state.seq, Some(13));
     }
+
+    #[test]
+    fn channel_participant_qts_rides_the_common_stream() {
+        // qts is a global common-stream counter, not per-channel:
+        // routing it to the channel stream made getChannelDifference
+        // chase a counter it never advances and dropped the update.
+        let participant = wrap(Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: 55,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 9,
+        });
+        assert_eq!(participant.channel_id, 0);
+        assert_eq!(participant.qts, Some(9));
+    }
+
+    #[test]
+    fn extreme_counters_do_not_overflow() {
+        // Untrusted TL counters at the i32 edges must not panic in
+        // debug builds or wrap in release builds.
+        let mut stream = StreamState::new(UpdateState {
+            id: 0,
+            pts: Some(0),
+            qts: Some(i32::MAX),
+            ..UpdateState::default()
+        });
+        let qts_edge = IncomingUpdate {
+            update: Update::UpdateDeleteMessages {
+                messages: vec![1],
+                pts: 0,
+                pts_count: 0,
+            },
+            channel_id: 0,
+            pts: None,
+            pts_count: 0,
+            qts: Some(i32::MAX),
+        };
+        assert_eq!(stream.apply(&qts_edge), GapCheck::Duplicate);
+        let pts_edge = IncomingUpdate {
+            pts: Some(i32::MIN),
+            pts_count: 1,
+            qts: None,
+            ..qts_edge
+        };
+        assert_eq!(stream.apply(&pts_edge), GapCheck::Duplicate);
+        assert_eq!(stream.state.pts, Some(0));
+        assert_eq!(stream.state.qts, Some(i32::MAX));
+    }
 }
