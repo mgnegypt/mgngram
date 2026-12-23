@@ -35,7 +35,7 @@ use mgngram_tl::generated::types::{
 };
 
 use crate::connection::proxy::Proxy;
-use crate::dispatcher::Dispatcher;
+use crate::dispatcher::{Dispatcher, HandlerId};
 use crate::handlers::{Handler, HandlerKind, chat_member_view_of};
 use crate::session::auth::{AuthKey, create_auth_key};
 use crate::session::{ReconnectPolicy, Session, SessionError, is_terminal_auth_error};
@@ -743,8 +743,8 @@ impl<S: Storage + Send + 'static> Client<S> {
     }
 
     /// Adds a handler to a group (Kurigram's `add_handler`, default
-    /// group 0). Returns the handler's index inside the group.
-    pub async fn add_handler(&self, handler: Handler, group: i32) -> usize {
+    /// group 0). Returns the handler's stable id, for later removal.
+    pub async fn add_handler(&self, handler: Handler, group: i32) -> HandlerId {
         self.inner
             .dispatcher
             .lock()
@@ -752,14 +752,10 @@ impl<S: Storage + Send + 'static> Client<S> {
             .add_handler(handler, group)
     }
 
-    /// Removes the handler at `index` in `group` (Kurigram's
+    /// Removes the handler with `id` from `group` (Kurigram's
     /// `remove_handler`). Returns false when there is no such handler.
-    pub async fn remove_handler(&self, group: i32, index: usize) -> bool {
-        self.inner
-            .dispatcher
-            .lock()
-            .await
-            .remove_handler(group, index)
+    pub async fn remove_handler(&self, group: i32, id: HandlerId) -> bool {
+        self.inner.dispatcher.lock().await.remove_handler(group, id)
     }
 
     /// Opens the storage and prepares the stored session, mirroring
