@@ -691,7 +691,7 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             let old = chat_participant_facts(prev_participant.as_deref());
             let new = chat_participant_facts(new_participant.as_deref());
             Some(ChatMemberView {
-                chat_id: -*chat_id,
+                chat_id: chat_id.saturating_neg(),
                 user_id: *user_id,
                 actor_id: *actor_id,
                 date: *date,
@@ -723,7 +723,7 @@ pub fn chat_member_view_of(update: &Update) -> Option<ChatMemberView> {
             let old = channel_participant_facts(prev_participant.as_deref());
             let new = channel_participant_facts(new_participant.as_deref());
             Some(ChatMemberView {
-                chat_id: crate::storage::ZERO_CHANNEL_ID - channel_id,
+                chat_id: crate::storage::ZERO_CHANNEL_ID.saturating_sub(*channel_id),
                 user_id: *user_id,
                 actor_id: *actor_id,
                 date: *date,
@@ -1292,5 +1292,37 @@ mod tests {
         let view = chat_member_view_of(&update(true, true)).unwrap();
         assert_eq!(view.new_status, Some("banned"));
         assert_eq!(view.new_is_member, Some(false));
+    }
+
+    #[test]
+    fn extreme_peer_ids_do_not_overflow() {
+        // Untrusted peer ids at the i64 edges must not panic in
+        // debug builds or wrap in release builds.
+        let basic = Update::UpdateChatParticipant {
+            chat_id: i64::MIN,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 12,
+        };
+        assert_eq!(chat_member_view_of(&basic).unwrap().chat_id, i64::MAX);
+        let channel = Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: i64::MIN,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 12,
+        };
+        assert_eq!(
+            chat_member_view_of(&channel).unwrap().chat_id,
+            9_223_371_036_854_775_808
+        );
     }
 }
