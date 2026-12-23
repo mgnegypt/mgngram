@@ -22,8 +22,10 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
-fn mul_mod(a: u64, b: u64, modulus: u64) -> u64 {
-    ((u128::from(a) * u128::from(b)) % u128::from(modulus)) as u64
+fn mul_mod(left: u64, right: u64, modulus: u64) -> u64 {
+    // The remainder is below `modulus`, which fits in a `u64`.
+    u64::try_from((u128::from(left) * u128::from(right)) % u128::from(modulus))
+        .expect("remainder below the modulus fits in u64")
 }
 
 fn pow_mod(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
@@ -43,34 +45,35 @@ fn pow_mod(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
 /// using the known seven-base set that is exact below 2^64. A prime
 /// `pq` can never be a product of two primes, so it is rejected here
 /// in microseconds instead of burning the whole Pollard budget.
-fn is_prime(n: u64) -> bool {
-    if n < 2 {
+fn is_prime(candidate: u64) -> bool {
+    if candidate < 2 {
         return false;
     }
     for small in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-        if n == small {
+        if candidate == small {
             return true;
         }
-        if n.is_multiple_of(small) {
+        if candidate.is_multiple_of(small) {
             return false;
         }
     }
-    let mut d = n - 1;
-    let s = d.trailing_zeros();
-    d >>= s;
+    // Write candidate - 1 as odd_part * 2^power_of_two.
+    let mut odd_part = candidate - 1;
+    let power_of_two = odd_part.trailing_zeros();
+    odd_part >>= power_of_two;
     for base in [2u64, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
-        let a = base % n;
-        if a == 0 {
+        let base_mod = base % candidate;
+        if base_mod == 0 {
             continue;
         }
-        let mut x = pow_mod(a, d, n);
-        if x == 1 || x == n - 1 {
+        let mut witness = pow_mod(base_mod, odd_part, candidate);
+        if witness == 1 || witness == candidate - 1 {
             continue;
         }
         let mut composite = true;
-        for _ in 1..s {
-            x = mul_mod(x, x, n);
-            if x == n - 1 {
+        for _ in 1..power_of_two {
+            witness = mul_mod(witness, witness, candidate);
+            if witness == candidate - 1 {
                 composite = false;
                 break;
             }
@@ -119,8 +122,7 @@ pub fn decompose(pq: u64) -> Option<u64> {
 fn pollard_brent(pq: u64, seed: u64, budget: &mut u64) -> Option<u64> {
     let pq128 = u128::from(pq);
     let mul = |a: u64, b: u64| -> u64 { ((u128::from(a) * u128::from(b)) % pq128) as u64 };
-    let f =
-        |x: u64, c: u64| -> u64 { ((u128::from(mul(x, x)) + u128::from(c)) % pq128) as u64 };
+    let f = |x: u64, c: u64| -> u64 { ((u128::from(mul(x, x)) + u128::from(c)) % pq128) as u64 };
 
     let mut y = seed % pq;
     let c = (seed * 2 + 1) % pq;
@@ -170,11 +172,7 @@ fn pollard_brent(pq: u64, seed: u64, budget: &mut u64) -> Option<u64> {
     }
     // Only a proper factor satisfies the contract; an exhausted
     // backtrack can leave g == 1, which is not a factor.
-    if g > 1 && g < pq {
-        Some(g)
-    } else {
-        None
-    }
+    if g > 1 && g < pq { Some(g) } else { None }
 }
 
 /// Computes `base^exponent mod modulus` on big-endian byte strings, returning
@@ -256,6 +254,15 @@ mod tests {
                 assert!(factor > 1 && factor < pq && pq % factor == 0, "pq={pq}");
             }
         }
+    }
+
+    #[test]
+    fn decompose_factors_largest_legitimate_pq_within_the_shared_budget() {
+        // The shared budget must not reject the legitimate worst case:
+        // a product of the two largest 32-bit primes, close to 2^64.
+        let pq = 4_294_967_291u64 * 4_294_967_279;
+        let factor = decompose(pq).expect("largest legitimate pq factors");
+        assert!(factor == 4_294_967_291 || factor == 4_294_967_279);
     }
 
     #[test]
