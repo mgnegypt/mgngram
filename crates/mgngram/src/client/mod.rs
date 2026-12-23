@@ -6812,6 +6812,170 @@ mod tests {
         );
     }
 
+    struct RetryableThenTerminalFetcher {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl DifferenceFetcher for RetryableThenTerminalFetcher {
+        fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if call == 0 {
+                    Err(ClientError::ConnectionState("difference fetch failed"))
+                } else {
+                    Err(ClientError::Session(SessionError::Rpc {
+                        code: 401,
+                        message: "AUTH_KEY_UNREGISTERED".to_owned(),
+                    }))
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_error_in_resume_propagates_to_the_caller() {
+        // CodeRabbit on PR #32: startup's resume pass discarded a
+        // terminal auth failure and start reported success.
+        let mut storage = authorized_storage();
+        storage
+            .set_update_states(&[UpdateState {
+                id: 0,
+                pts: Some(101),
+                qts: Some(0),
+                date: Some(1_700_000_000),
+                seq: Some(1),
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(RetryableThenTerminalFetcher {
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }))
+            .await;
+        let outcome = client.recover_gaps(None).await.unwrap();
+        assert_eq!(outcome.incomplete_recovery.len(), 1);
+        let error = client
+            .resume_incomplete_recovery(outcome)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ClientError::Session(SessionError::Rpc { code: 401, .. })
+        ));
+        // The unfinished request stayed retained for after re-auth.
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: 0,
+                        pts: Some(102),
+                        qts: Some(0),
+                        date: Some(1_700_000_000),
+                        seq: Some(1),
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client
+            .resume_incomplete_recovery(UpdatesOutcome::default())
+            .await
+            .unwrap();
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    struct HangingFetcher {
+        started: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl DifferenceFetcher for HangingFetcher {
+        fn fetch(&self, _request: DifferenceRequest) -> FetchFuture<'_> {
+            self.started
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_resume_keeps_the_client_owned_request() {
+        // CodeRabbit on PR #32: resume emptied the client-owned
+        // queue before awaiting the fetch, so aborting the pump
+        // mid-fetch dropped the only copy of a cursorless request.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .set_difference_fetcher(Arc::new(FailingFetcher))
+            .await;
+        let body = updates_container(
+            vec![Update::UpdateChannelTooLong {
+                channel_id: 55,
+                pts: None,
+                last_msg_id: None,
+                last_msg_date: None,
+            }],
+            1,
+        );
+        let outcome = client.process_updates_body(&body).await.unwrap();
+        drop(outcome);
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        client
+            .set_difference_fetcher(Arc::new(HangingFetcher {
+                started: Arc::clone(&started),
+            }))
+            .await;
+        let resume_client = client.clone();
+        let resume = tokio::spawn(async move {
+            resume_client
+                .resume_incomplete_recovery(UpdatesOutcome::default())
+                .await
+        });
+        for _ in 0..100 {
+            if started.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
+        resume.abort();
+        assert!(resume.await.unwrap_err().is_cancelled());
+        // The request survived the abort in client-owned state.
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        client
+            .set_difference_fetcher(Arc::new(RecordedFetcher {
+                batches: vec![DifferenceBatch::Advance {
+                    state: UpdateState {
+                        id: ZERO_CHANNEL_ID - 55,
+                        pts: Some(200),
+                        ..UpdateState::default()
+                    },
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }],
+                requests: Arc::clone(&requests),
+            }))
+            .await;
+        let resumed = client
+            .resume_incomplete_recovery(UpdatesOutcome::default())
+            .await;
+        assert_eq!(resumed.incomplete_recovery, Vec::new());
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            [DifferenceRequest::Channel {
+                channel_id: 55,
+                pts: 0,
+            }]
+        );
+    }
+
     #[tokio::test]
     async fn pump_resumes_client_owned_leftover_on_next_container() {
         // CodeRabbit on PR #32: the pump dropped the resume outcome,
