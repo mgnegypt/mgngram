@@ -527,7 +527,10 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
                         .find('\n')
                         .map_or(original.len(), |pos| cursor + pos);
                     let language = &original[cursor..line_end];
-                    out.push_str(&format!("<pre language=\"{}\">", attr_value(language, strict)));
+                    out.push_str(&format!(
+                        "<pre language=\"{}\">",
+                        attr_value(language, strict)
+                    ));
                     cursor = line_end;
                     continue;
                 }
@@ -543,7 +546,10 @@ pub fn parse_markdown(text: &str, strict: bool) -> Result<ParsedText, String> {
         if fixed_width.is_some() {
             out.push_str(whole.as_str());
         } else if bang.is_empty() {
-            out.push_str(&format!("<a href=\"{}\">{link_text}</a>", attr_value(url, strict)));
+            out.push_str(&format!(
+                "<a href=\"{}\">{link_text}</a>",
+                attr_value(url, strict)
+            ));
         } else if let Some(query) = url.strip_prefix("tg://emoji?") {
             let id = query
                 .split('&')
@@ -620,7 +626,10 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             if language.is_empty() {
                 ("<pre>".into(), "</pre>".into())
             } else {
-                (format!("<pre language=\"{}\">", escape_html(language)), "</pre>".into())
+                (
+                    format!("<pre language=\"{}\">", escape_html(language)),
+                    "</pre>".into(),
+                )
             }
         }
         (T::Pre, false) => {
@@ -636,7 +645,10 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             "</blockquote>".into(),
         ),
         (T::TextLink, true) => (
-            format!("<a href=\"{}\">", escape_html(entity.url.as_deref().unwrap_or_default())),
+            format!(
+                "<a href=\"{}\">",
+                escape_html(entity.url.as_deref().unwrap_or_default())
+            ),
             "</a>".into(),
         ),
         (T::TextLink, false) => (
@@ -672,7 +684,10 @@ fn entity_tags(entity: &MessageEntity, html: bool) -> Option<(String, String)> {
             let unix = entity.unix_time.unwrap_or_default();
             match entity.date_time_format.as_deref() {
                 Some(format) if !format.is_empty() => (
-                    format!("<tg-time unix=\"{unix}\" format=\"{}\">", escape_html(format)),
+                    format!(
+                        "<tg-time unix=\"{unix}\" format=\"{}\">",
+                        escape_html(format)
+                    ),
                     "</tg-time>".into(),
                 ),
                 _ => (format!("<tg-time unix=\"{unix}\">"), "</tg-time>".into()),
@@ -722,9 +737,21 @@ pub fn unparse(text: &str, entities: &[MessageEntity], html: bool) -> String {
         let Some((open, close)) = entity_tags(entity, html) else {
             continue;
         };
-        insertions.push((byte_index(text, entity.offset), false, entity.length, order, open));
+        insertions.push((
+            byte_index(text, entity.offset),
+            false,
+            entity.length,
+            order,
+            open,
+        ));
         order += 1;
-        insertions.push((byte_index(text, end_offset), true, entity.length, order, close));
+        insertions.push((
+            byte_index(text, end_offset),
+            true,
+            entity.length,
+            order,
+            close,
+        ));
         order += 1;
     }
     // Output order: by index; at one index closing tags come before
@@ -840,7 +867,10 @@ mod tests {
     fn markdown_non_ascii_multiple_delims_do_not_panic() {
         let text = "**a** \u{1f600} **b** \u{645}\u{631}\u{62d}\u{628}\u{627} **c**";
         let parsed = parse_markdown(text, true).unwrap();
-        assert_eq!(parsed.message, "a \u{1f600} b \u{645}\u{631}\u{62d}\u{628}\u{627} c");
+        assert_eq!(
+            parsed.message,
+            "a \u{1f600} b \u{645}\u{631}\u{62d}\u{628}\u{627} c"
+        );
         let entities = parsed.entities.unwrap();
         assert_eq!(entities.len(), 3);
         for entity in &entities {
@@ -894,7 +924,10 @@ mod tests {
         assert_eq!(parsed.message, "x");
         let entities = parsed.entities.unwrap();
         assert_eq!(entities.len(), 1);
-        assert_eq!(entities[0].url.as_deref(), Some("https://e.com/\"onclick=\"evil"));
+        assert_eq!(
+            entities[0].url.as_deref(),
+            Some("https://e.com/\"onclick=\"evil")
+        );
     }
 
     #[test]
@@ -903,7 +936,10 @@ mod tests {
             MessageEntity::new(MessageEntityType::Bold, 0, 9),
             MessageEntity::new(MessageEntityType::Italic, 5, 4),
         ];
-        assert_eq!(unparse("bold both", &entities, true), "<b>bold <i>both</i></b>");
+        assert_eq!(
+            unparse("bold both", &entities, true),
+            "<b>bold <i>both</i></b>"
+        );
     }
 
     #[test]
