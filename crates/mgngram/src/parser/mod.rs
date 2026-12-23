@@ -778,4 +778,111 @@ mod tests {
         );
         assert_eq!(unparse(&parsed.message, &entities, false), "**a & b**");
     }
+
+    #[test]
+    fn markdown_non_ascii_multiple_delims_do_not_panic() {
+        let parsed = parse_markdown(
+            "**a** \u{1f600} **b** \u{645}\u{631}\u{62d}\u{628}\u{627} **c**",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.message,
+            "a \u{1f600} b \u{645}\u{631}\u{62d}\u{628}\u{627} c"
+        );
+        let entities = parsed.entities.unwrap();
+        assert_eq!(entities.len(), 3);
+        assert!(
+            entities
+                .iter()
+                .all(|entity| entity.entity_type == MessageEntityType::Bold)
+        );
+    }
+
+    #[test]
+    fn markdown_code_span_delims_and_links_stay_literal() {
+        let parsed = parse_markdown("**a** `**` **b** `[x](y)`", true).unwrap();
+        assert_eq!(parsed.message, "a ** b [x](y)");
+        let entities = parsed.entities.unwrap();
+        assert_eq!(entities.len(), 4);
+        assert_eq!(entities[1].entity_type, MessageEntityType::Code);
+        assert_eq!(entities[3].entity_type, MessageEntityType::Code);
+    }
+
+    #[test]
+    fn markdown_pre_single_backtick_inside_stays_literal() {
+        let parsed = parse_markdown("```rust\nlet x = `y`;\n```", true).unwrap();
+        assert!(parsed.message.contains("let x = `y`;"));
+        let entities = parsed.entities.unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].entity_type, MessageEntityType::Pre);
+        assert_eq!(entities[0].language.as_deref(), Some("rust"));
+    }
+
+    #[test]
+    fn unparse_bad_spans_do_not_panic() {
+        let entities = vec![
+            MessageEntity::new(MessageEntityType::Bold, 0, -1),
+            MessageEntity::new(MessageEntityType::Italic, i32::MAX - 1, i32::MAX),
+            MessageEntity::new(MessageEntityType::Blockquote, 2, -3),
+        ];
+        assert!(unparse("hello", &entities, true).contains("hello"));
+        assert!(unparse("hello", &entities, false).contains("hello"));
+    }
+
+    #[test]
+    fn unparse_html_escapes_attribute_values() {
+        let mut link = MessageEntity::new(MessageEntityType::TextLink, 0, 5);
+        link.url = Some("https://e.com/\" onclick=\"evil".to_owned());
+        let rendered = unparse("hello", &[link], true);
+        assert!(rendered.contains("&quot;"), "{rendered}");
+        assert!(!rendered.contains("\" onclick=\""), "{rendered}");
+    }
+
+    #[test]
+    fn markdown_non_strict_attribute_injection_stays_a_value() {
+        let parsed =
+            parse_markdown("[x](https://e.com/\"onclick=\"evil)", false).unwrap();
+        assert_eq!(parsed.message, "x");
+        let entities = parsed.entities.unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(
+            entities[0].url.as_deref(),
+            Some("https://e.com/\"onclick=\"evil")
+        );
+    }
+
+    #[test]
+    fn unparse_nested_same_end_is_not_misnested() {
+        let entities = vec![
+            MessageEntity::new(MessageEntityType::Bold, 0, 9),
+            MessageEntity::new(MessageEntityType::Italic, 5, 4),
+        ];
+        assert_eq!(
+            unparse("bold both", &entities, true),
+            "<b>bold <i>both</i></b>"
+        );
+    }
+
+    #[test]
+    fn html_non_tag_text_is_preserved() {
+        let parsed = parse_html("1 < 2 and 3 > 4").unwrap();
+        assert_eq!(parsed.message, "1 < 2 and 3 > 4");
+        assert!(parsed.entities.is_none());
+    }
+
+    #[test]
+    fn markdown_expandable_quote_single_line_and_unclosed() {
+        let parsed = parse_markdown("**> quoted||\n> regular", true).unwrap();
+        assert_eq!(parsed.message, "quoted\nregular");
+        let entities = parsed.entities.unwrap();
+        assert_eq!(entities.len(), 2);
+        assert_eq!(entities[0].entity_type, MessageEntityType::Blockquote);
+        assert_eq!(entities[0].expandable, Some(true));
+        assert_eq!(entities[1].expandable, Some(false));
+
+        let unclosed = parse_markdown("**> first\n> second", true).unwrap();
+        let entities = unclosed.entities.unwrap();
+        assert_eq!(entities[0].expandable, Some(true));
+    }
 }
