@@ -172,14 +172,13 @@ impl Dispatcher {
     /// handlers: a Disconnect panic must never kill the updates pump
     /// before reconnection is scheduled (issue #26 item 7).
     pub fn dispatch_lifecycle(&mut self, kind: HandlerKind) -> usize {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(ran) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch_pass(Some(&(kind, Event::Lifecycle)), &Event::Lifecycle)
         })) {
-            Ok(ran) => ran,
-            Err(_) => {
-                self.dispatch_error(&Event::Lifecycle);
-                0
-            }
+            ran
+        } else {
+            self.dispatch_error(&Event::Lifecycle);
+            0
         }
     }
 }

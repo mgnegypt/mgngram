@@ -1433,23 +1433,20 @@ impl<S: Storage + Send + 'static> Client<S> {
             let mut next: Vec<Pending> = Vec::new();
             let mut remaining = requests.into_iter();
             for request in &mut remaining {
-                match fetcher.fetch(request).await {
-                    Ok(batches) => {
-                        for batch in batches {
-                            next.push(Pending::Batch(batch));
-                        }
+                if let Ok(batches) = fetcher.fetch(request).await {
+                    for batch in batches {
+                        next.push(Pending::Batch(batch));
                     }
-                    Err(_) => {
-                        // A failed fetch is retryable work, never a
-                        // lost request: this request and every one
-                        // behind it stay reported unfinished, and
-                        // resume re-issues them exactly, including
-                        // cursorless channels no stored-state scan
-                        // can see (issue #26, CodeRabbit finding).
-                        total.incomplete_recovery.push(request);
-                        total.incomplete_recovery.extend(remaining);
-                        return Ok(total);
-                    }
+                } else {
+                    // A failed fetch is retryable work, never a
+                    // lost request: this request and every one
+                    // behind it stay reported unfinished, and
+                    // resume re-issues them exactly, including
+                    // cursorless channels no stored-state scan
+                    // can see (issue #26, CodeRabbit finding).
+                    total.incomplete_recovery.push(request);
+                    total.incomplete_recovery.extend(remaining);
+                    return Ok(total);
                 }
             }
             // Difference first, then the held updates in their order.
@@ -1772,25 +1769,22 @@ impl<S: Storage + Send + 'static> Client<S> {
             let mut remaining = requests.into_iter();
             let mut failed = false;
             for request in &mut remaining {
-                match fetcher.fetch(request).await {
-                    Ok(batches) => {
-                        for batch in batches {
-                            let (outcome, _held, batch_requests) =
-                                self.process_pending(Pending::Batch(batch)).await?;
-                            merge_outcome(total, outcome);
-                            for batch_request in batch_requests {
-                                if !next.contains(&batch_request) {
-                                    next.push(batch_request);
-                                }
+                if let Ok(batches) = fetcher.fetch(request).await {
+                    for batch in batches {
+                        let (outcome, _held, batch_requests) =
+                            self.process_pending(Pending::Batch(batch)).await?;
+                        merge_outcome(total, outcome);
+                        for batch_request in batch_requests {
+                            if !next.contains(&batch_request) {
+                                next.push(batch_request);
                             }
                         }
                     }
-                    Err(_) => {
-                        next.push(request);
-                        next.extend(remaining.by_ref());
-                        failed = true;
-                        break;
-                    }
+                } else {
+                    next.push(request);
+                    next.extend(remaining.by_ref());
+                    failed = true;
+                    break;
                 }
             }
             requests = next;
