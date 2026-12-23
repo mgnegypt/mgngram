@@ -1,5 +1,5 @@
 // Auth key creation, mirroring Kurigram's `pyrogram.session.auth.Auth`:
-// the MTProto DH handshake from https://core.telegram.org/mtproto/auth_key
+// the MTProto DH handshake from <https://core.telegram.org/mtproto/auth_key>
 
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -132,18 +132,30 @@ async fn create_once(
         .find(|candidate| rsa::server_public_key(*candidate).is_some())
         .ok_or_else(|| invalid("no known server public key fingerprint"))?;
 
-    // Step 3: factor pq
+    // Step 3: factor pq. resPQ is unencrypted, so every field is
+    // untrusted: pq must fit in u64, factor into two u32 primes, and
+    // multiply back to itself (issue #23).
+    if pq.is_empty() || pq.len() > 8 {
+        return Err(invalid("resPQ pq length out of range"));
+    }
     let pq_value = pq
         .iter()
         .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
-    let factor = prime::decompose(pq_value);
+    let factor = prime::decompose(pq_value).ok_or_else(|| invalid("resPQ pq is not factorable"))?;
     let (p, q) = if factor < pq_value / factor {
         (factor, pq_value / factor)
     } else {
         (pq_value / factor, factor)
     };
-    #[allow(clippy::cast_possible_truncation)]
-    let (p_bytes, q_bytes) = ((p as u32).to_be_bytes(), (q as u32).to_be_bytes());
+    if p <= 1 || p >= q || p.checked_mul(q) != Some(pq_value) {
+        return Err(invalid("resPQ pq factors invalid"));
+    }
+    let p_bytes = u32::try_from(p)
+        .map_err(|_| invalid("resPQ p out of range"))?
+        .to_be_bytes();
+    let q_bytes = u32::try_from(q)
+        .map_err(|_| invalid("resPQ q out of range"))?
+        .to_be_bytes();
 
     // Step 4: p_q_inner_data, RSA-encrypted
     let mut new_nonce = [0u8; 32];
@@ -159,6 +171,9 @@ async fn create_once(
     .to_bytes();
     let mut data_with_hash = Sha1::digest(&inner).to_vec();
     data_with_hash.extend_from_slice(&inner);
+    if data_with_hash.len() > 255 {
+        return Err(invalid("p_q_inner_data too long"));
+    }
     let padding_len = (255 - data_with_hash.len() % 255) % 255;
     let mut padding = vec![0u8; padding_len];
     getrandom::fill(&mut padding).expect("OS random source");
@@ -228,36 +243,13 @@ async fn create_once(
     }
     let time_offset = f64::from(server_time) - now_seconds();
 
-    // Security checks: prime, g, g_a ranges, SHA1 of the answer.
+    // Security checks: prime equality, SHA1 of the answer, then g and
+    // g_a validation. The SHA1 authenticates the fields, so it is
+    // verified before any of them are acted on (issue #23).
     if dh_prime != prime::dh_prime_bytes() {
         return Err(invalid("DH prime mismatch"));
     }
     let prime_bytes = &dh_prime;
-    let check_range = |value: &[u8]| -> bool {
-        // 2^(2048-64) < value < prime - 2^(2048-64), compared as big-endian
-        // 256-byte strings.
-        let mut lower = [0u8; 256];
-        lower[8] = 1;
-        let mut upper = prime_bytes.clone();
-        // upper -= 2^(2048-64)
-        let mut borrow = 1u16;
-        for index in (0..=8).rev() {
-            let byte = u16::from(upper[index]);
-            if byte >= borrow {
-                upper[index] = u8::try_from(byte - borrow).expect("fits");
-                borrow = 0;
-            } else {
-                upper[index] = u8::try_from(byte + 256 - borrow).expect("fits");
-                borrow = 1;
-            }
-        }
-        let mut padded = [0u8; 256];
-        padded[256 - value.len()..].copy_from_slice(value);
-        padded > lower && padded[..] < upper[..]
-    };
-    if g <= 1 || !check_range(&g_a) {
-        return Err(invalid("DH g/g_a validation failed"));
-    }
     let answer = ServerDHInnerData::ServerDHInnerData {
         nonce,
         server_nonce,
@@ -270,12 +262,15 @@ async fn create_once(
     if answer_with_hash[..20] != Sha1::digest(&answer)[..] {
         return Err(invalid("DH answer SHA1 mismatch"));
     }
+    if !is_valid_g(g, prime_bytes) || !check_dh_range(&g_a, prime_bytes) {
+        return Err(invalid("DH g/g_a validation failed"));
+    }
 
     // Step 6: client_DH_inner_data, AES-IGE encrypted
     let mut b = [0u8; 256];
     getrandom::fill(&mut b).expect("OS random source");
     let g_b = prime::modpow_bytes(&g.to_be_bytes(), &b, prime_bytes);
-    if !check_range(&g_b) {
+    if !check_dh_range(&g_b, prime_bytes) {
         return Err(invalid("DH g_b validation failed"));
     }
     let client_inner = ClientDHInnerData::ClientDHInnerData {
@@ -309,7 +304,7 @@ async fn create_once(
     let SetClientDHParamsAnswer::DhGenOk {
         nonce: gen_nonce,
         server_nonce: gen_server_nonce,
-        ..
+        new_nonce_hash1,
     } = answer
     else {
         return Err(invalid("dh_gen_retry/dh_gen_fail"));
@@ -318,10 +313,17 @@ async fn create_once(
         return Err(invalid("dh_gen_ok nonce mismatch"));
     }
 
-    // Step 7-9: auth key and initial salt
+    // Step 7-9: auth key and initial salt. dh_gen_ok is unencrypted,
+    // so new_nonce_hash1 must prove the server derived the same auth
+    // key before it is accepted (issue #23).
     let auth_key_bytes = prime::modpow_bytes(&g_a, &b, prime_bytes);
-    let mut key = [0u8; 256];
-    key.copy_from_slice(&auth_key_bytes[auth_key_bytes.len() - 256..]);
+    let key: [u8; 256] = auth_key_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid("DH auth key length invalid"))?;
+    if !verify_new_nonce_hash1(&new_nonce, &key, &new_nonce_hash1) {
+        return Err(invalid("dh_gen_ok new_nonce_hash1 mismatch"));
+    }
     let mut salt_bytes = [0u8; 8];
     for index in 0..8 {
         salt_bytes[index] = new_nonce[index] ^ server_nonce[index];
@@ -331,6 +333,69 @@ async fn create_once(
         server_salt: i64::from_le_bytes(salt_bytes),
         time_offset,
     })
+}
+
+/// DH public-value range check: `2^(2048-64) < value < prime -
+/// 2^(2048-64)`, compared as big-endian 256-byte strings. Values that
+/// are empty or longer than 256 bytes are rejected, never sliced
+/// (issue #23).
+fn check_dh_range(value: &[u8], prime_bytes: &[u8]) -> bool {
+    if value.is_empty() || value.len() > 256 || prime_bytes.len() != 256 {
+        return false;
+    }
+    let mut lower = [0u8; 256];
+    lower[7] = 1; // 2^(2048-64) as a 256-byte big-endian integer
+    let mut upper = prime_bytes.to_vec();
+    // upper -= 2^(2048-64)
+    let mut borrow = 1u16;
+    for index in (0..=7).rev() {
+        let byte = u16::from(upper[index]);
+        if byte >= borrow {
+            upper[index] = u8::try_from(byte - borrow).expect("fits");
+            borrow = 0;
+        } else {
+            upper[index] = u8::try_from(byte + 256 - borrow).expect("fits");
+            borrow = 1;
+        }
+    }
+    let mut padded = [0u8; 256];
+    padded[256 - value.len()..].copy_from_slice(value);
+    padded > lower && padded[..] < upper[..]
+}
+
+/// `MTProto` DH generator rules: `g` in 2..=7 and a quadratic residue
+/// modulo the prime, expressed as the prime's residue conditions from
+/// <https://core.telegram.org/mtproto/auth_key> (issue #23).
+fn is_valid_g(g: i32, prime_bytes: &[u8]) -> bool {
+    let residue = |modulus: u32| -> u32 {
+        prime_bytes
+            .iter()
+            .fold(0u32, |acc, byte| (acc * 256 + u32::from(*byte)) % modulus)
+    };
+    match g {
+        2 => residue(8) == 7,
+        3 => residue(3) == 2,
+        4 => true,
+        5 => matches!(residue(5), 1 | 4),
+        6 => matches!(residue(24), 19 | 23),
+        7 => matches!(residue(7), 3 | 5 | 6),
+        _ => false,
+    }
+}
+
+/// Verifies `new_nonce_hash1` from the unencrypted `dh_gen_ok`:
+/// `SHA1(new_nonce || 0x01 || SHA1(auth_key)[..8])[4..20]`, compared
+/// in constant time (issue #23).
+fn verify_new_nonce_hash1(new_nonce: &[u8; 32], auth_key: &[u8; 256], hash: &[u8]) -> bool {
+    if hash.len() != 16 {
+        return false;
+    }
+    let aux_hash = &Sha1::digest(auth_key)[..8];
+    let expected = Sha1::digest([new_nonce.as_slice(), &[1u8], aux_hash].concat());
+    hash.iter()
+        .zip(&expected[4..20])
+        .fold(0u8, |diff, (given, want)| diff | (given ^ want))
+        == 0
 }
 
 #[cfg(test)]
@@ -412,6 +477,10 @@ mod tests {
         tampered[0] ^= 1;
         assert!(!verify_new_nonce_hash1(&new_nonce, &auth_key, &tampered));
         assert!(!verify_new_nonce_hash1(&new_nonce, &[8u8; 256], &expected));
-        assert!(!verify_new_nonce_hash1(&new_nonce, &auth_key, &expected[..15]));
+        assert!(!verify_new_nonce_hash1(
+            &new_nonce,
+            &auth_key,
+            &expected[..15]
+        ));
     }
 }

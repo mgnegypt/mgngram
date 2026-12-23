@@ -25,19 +25,22 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 /// Factors `pq` into one of its prime factors with Pollard's rho (Brent's
 /// variant), as Kurigram's `decompose` does. The seeds are fixed instead of
 /// random so the result is reproducible; `pq` is at most 64-bit here.
+///
+/// Returns `None` when `pq` cannot be a product of two primes (`pq < 4`
+/// or prime) or no seed finds a factor within the bounded retries:
+/// `resPQ` arrives unencrypted, so an unfactorable `pq` must fail fast
+/// instead of looping forever on a worker thread (issue #23).
 #[must_use]
-pub fn decompose(pq: u64) -> u64 {
+pub fn decompose(pq: u64) -> Option<u64> {
+    if pq < 4 {
+        return None;
+    }
     if pq.is_multiple_of(2) {
-        return 2;
+        return Some(2);
     }
-    // Deterministic seeds derived from pq, retried until a factor is found.
-    let mut seed = 1u64;
-    loop {
-        if let Some(factor) = pollard_brent(pq, seed) {
-            return factor;
-        }
-        seed += 1;
-    }
+    // Deterministic seeds derived from pq, retried a bounded number of
+    // times; a prime pq never yields a factor.
+    (1..=64).find_map(|seed| pollard_brent(pq, seed))
 }
 
 #[allow(clippy::many_single_char_names, clippy::cast_possible_truncation)]
@@ -77,7 +80,9 @@ fn pollard_brent(pq: u64, seed: u64) -> Option<u64> {
         }
     }
     if g == pq {
-        loop {
+        // Bounded backtracking: the cycle length is at most pq, and an
+        // unbounded loop here is the same DoS as unbounded seed retries.
+        for _ in 0..(1 << 24) {
             ys = f(ys, c);
             g = gcd(x.abs_diff(ys), pq);
             if g > 1 {
