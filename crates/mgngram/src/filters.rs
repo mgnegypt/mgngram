@@ -2,12 +2,87 @@
 // filters plus `create`, `command` and `regex`, composable with `&`, `|`
 // and `!` exactly like the Python operators.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::{BitAnd, BitOr, Not};
 use std::sync::Arc;
 
 use crate::handlers::{Event, MediaKind, MessageView};
 use crate::storage::{PeerType, get_peer_type};
+
+/// Declared bound for every id set in [`FilterContext`]: at most this
+/// many ids are kept per set, oldest-inserted evicted first. An evicted
+/// fact reads as unknown, never as a stale positive, so filters fail
+/// closed and the next container carrying the peer refreshes it.
+pub const FILTER_CONTEXT_ID_CAPACITY: usize = 8192;
+
+/// A bounded set of peer ids with FIFO eviction at
+/// [`FILTER_CONTEXT_ID_CAPACITY`], so a long-lived client seeing many
+/// peers cannot grow filter facts without bound (issue #26 item 9).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoundedIdSet {
+    set: HashSet<i64>,
+    order: VecDeque<i64>,
+}
+
+impl BoundedIdSet {
+    /// Inserts `id`, evicting the oldest-inserted id at capacity.
+    /// Returns whether the id was newly inserted.
+    pub fn insert(&mut self, id: i64) -> bool {
+        if !self.set.insert(id) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.set.len() > FILTER_CONTEXT_ID_CAPACITY {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.set.remove(&oldest);
+        }
+        if self.order.len() > FILTER_CONTEXT_ID_CAPACITY * 2 {
+            self.order.retain(|queued| self.set.contains(queued));
+        }
+        true
+    }
+
+    /// Removes `id`. Returns whether it was present.
+    pub fn remove(&mut self, id: &i64) -> bool {
+        self.set.remove(id)
+    }
+
+    /// Whether `id` is currently known.
+    #[must_use]
+    pub fn contains(&self, id: &i64) -> bool {
+        self.set.contains(id)
+    }
+
+    /// Drops every id.
+    pub fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+
+    /// How many ids are held, never above the declared capacity.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.set.len()
+    }
+
+    /// Whether no ids are held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
+}
+
+impl FromIterator<i64> for BoundedIdSet {
+    fn from_iter<T: IntoIterator<Item = i64>>(iter: T) -> Self {
+        let mut set = Self::default();
+        for id in iter {
+            set.insert(id);
+        }
+        set
+    }
+}
 
 /// Facts about the account and chats that some filters need and a raw
 /// message does not carry (who "me" is, which chats are forums, where the
@@ -19,18 +94,18 @@ pub struct FilterContext {
     /// The logged-in account's username, for command suffix checks.
     pub me_username: Option<String>,
     /// User ids known to be bots.
-    pub bot_ids: HashSet<i64>,
+    pub bot_ids: BoundedIdSet,
     /// Chat ids known to be forums.
-    pub forum_chat_ids: HashSet<i64>,
+    pub forum_chat_ids: BoundedIdSet,
     /// Chat ids known to be direct-messages chats.
-    pub direct_chat_ids: HashSet<i64>,
+    pub direct_chat_ids: BoundedIdSet,
     /// Chat ids where the account is an administrator.
-    pub admin_chat_ids: HashSet<i64>,
+    pub admin_chat_ids: BoundedIdSet,
     /// Chat ids that are the linked discussion group of a channel.
-    pub linked_channel_chat_ids: HashSet<i64>,
+    pub linked_channel_chat_ids: BoundedIdSet,
     /// Chat ids known to be supergroups (channel peers that are groups,
     /// which the raw peer alone cannot distinguish from broadcast channels).
-    pub supergroup_chat_ids: HashSet<i64>,
+    pub supergroup_chat_ids: BoundedIdSet,
 }
 
 type Predicate = Arc<dyn Fn(&FilterContext, &Event) -> bool + Send + Sync>;
@@ -864,5 +939,30 @@ mod tests {
             ..MessageView::default()
         };
         assert!(!command(&["start"], &[]).check(&FilterContext::default(), &event(view)));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn bounded_id_set_evicts_oldest_at_declared_capacity() {
+        let mut set = BoundedIdSet::default();
+        for id in 0..(FILTER_CONTEXT_ID_CAPACITY as i64 + 5) {
+            set.insert(id);
+        }
+        assert_eq!(set.len(), FILTER_CONTEXT_ID_CAPACITY);
+        assert!(!set.contains(&0));
+        assert!(!set.contains(&4));
+        assert!(set.contains(&5));
+        assert!(set.contains(&(FILTER_CONTEXT_ID_CAPACITY as i64 + 4)));
+        // Re-inserting a held id does not refresh its eviction order.
+        assert!(!set.insert(5));
+        set.insert(FILTER_CONTEXT_ID_CAPACITY as i64 + 5);
+        assert!(!set.contains(&5));
+        // Remove/clear churn cannot grow the order queue without bound.
+        for id in 0..(FILTER_CONTEXT_ID_CAPACITY as i64 * 3) {
+            set.insert(1_000_000 + id);
+            set.remove(&(1_000_000 + id));
+        }
+        assert!(set.len() <= FILTER_CONTEXT_ID_CAPACITY);
+        assert!(set.order.len() <= FILTER_CONTEXT_ID_CAPACITY * 2 + 1);
     }
 }
