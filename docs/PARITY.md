@@ -693,15 +693,15 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputChatPhotoAnimation`
 - [ ] `InputChecklist`
 - [ ] `InputContactMessageContent`
-- [ ] `InputCredentials`
-- [ ] `InputCredentialsApplePay`
-- [ ] `InputCredentialsGooglePay`
-- [ ] `InputCredentialsNew`
-- [ ] `InputCredentialsSaved`
-- [ ] `InputInvoice`
-- [ ] `InputInvoiceMessage`
-- [ ] `InputInvoiceMessageContent`
-- [ ] `InputInvoiceName`
+- [x] `InputCredentials`
+- [x] `InputCredentialsApplePay`
+- [x] `InputCredentialsGooglePay`
+- [x] `InputCredentialsNew`
+- [x] `InputCredentialsSaved`
+- [x] `InputInvoice`
+- [x] `InputInvoiceMessage`
+- [x] `InputInvoiceMessageContent`
+- [x] `InputInvoiceName`
 - [ ] `InputLocationMessageContent`
 - [ ] `InputMedia`
 - [ ] `InputMediaAnimation`
