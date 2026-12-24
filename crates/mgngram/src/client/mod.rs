@@ -20,7 +20,7 @@
 // blocked on direct-network permission plus account credentials, so
 // nothing live is claimed from these offline tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -36,6 +36,7 @@ use mgngram_tl::generated::types::{
 
 use crate::connection::proxy::Proxy;
 use crate::dispatcher::{Dispatcher, HandlerId};
+use crate::filters::BoundedIdSet;
 use crate::handlers::{Handler, HandlerKind, chat_member_view_of};
 use crate::session::auth::{AuthKey, create_auth_key};
 use crate::session::{ReconnectPolicy, Session, SessionError, is_terminal_auth_error};
@@ -536,13 +537,36 @@ struct MemberCacheEntry {
 /// compensation again with nothing refreshed in between removes
 /// nothing further, and a redelivered event cannot remove a decision
 /// observed at or after its qts.
+/// Declared bound on cached rank/mute/global-ban decisions: at
+/// capacity the oldest-inserted decision is evicted and reads as
+/// unknown (refresh from the server), never as a stale positive.
+pub const MEMBER_CACHE_CAPACITY: usize = 8192;
+/// Declared bound on per-(chat, user) participant-qts guards. At
+/// capacity the guards reset behind a conservative qts floor (see
+/// [`MemberCache::note_participant_qts`]) instead of evicting one
+/// guard silently and reopening a stale-decision window.
+pub const PARTICIPANT_QTS_CAPACITY: usize = 8192;
+/// Declared bound on per-chat legacy participant-version guards,
+/// reset behind a conservative version floor at capacity.
+pub const LEGACY_VERSION_CAPACITY: usize = 1024;
+
 #[derive(Default)]
 struct MemberCache {
     entries: HashMap<(MemberCacheScope, Option<i64>, i64), MemberCacheEntry>,
+    entries_order: VecDeque<(MemberCacheScope, Option<i64>, i64)>,
     /// Highest participant-update qts applied per (chat, user).
     last_participant_qts: HashMap<(i64, i64), i32>,
+    /// Highest participant qts per user across chats, so a global-ban
+    /// guard check is O(1) instead of scanning every guard.
+    participant_qts_by_user: HashMap<i64, i32>,
+    /// Conservative floor left by a capacity reset: every guard at or
+    /// below it is treated as known, so a decision observed before
+    /// the reset is refused for any member, not just evicted ones.
+    participant_qts_floor: Option<i32>,
     /// Highest legacy participant-list version applied per chat.
     last_legacy_version: HashMap<i64, i32>,
+    /// Conservative floor left by a legacy capacity reset.
+    legacy_version_floor: Option<i32>,
 }
 
 impl MemberCache {
@@ -552,29 +576,117 @@ impl MemberCache {
     fn compensate(&mut self, dispatcher: &mut Dispatcher) -> usize {
         let removed = self.entries.len();
         self.entries.clear();
+        self.entries_order.clear();
         dispatcher.context.admin_chat_ids.clear();
         removed
     }
 
     /// Highest confirmed participant qts for a user, across chats for
-    /// a global-ban decision or in one chat for rank/mute.
+    /// a global-ban decision or in one chat for rank/mute. O(1): the
+    /// per-user index replaces the old full scan, and the capacity
+    /// floor keeps an evicted guard from reading as unknown.
     fn known_qts(
         &self,
         scope: MemberCacheScope,
         chat_id: Option<i64>,
         user_id: i64,
     ) -> Option<i32> {
-        match scope {
-            MemberCacheScope::GlobalBan => self
-                .last_participant_qts
-                .iter()
-                .filter(|((_, user), _)| *user == user_id)
-                .map(|(_, qts)| *qts)
-                .max(),
+        let known = match scope {
+            MemberCacheScope::GlobalBan => self.participant_qts_by_user.get(&user_id).copied(),
             MemberCacheScope::Rank | MemberCacheScope::Mute => {
                 chat_id.and_then(|chat| self.last_participant_qts.get(&(chat, user_id)).copied())
             }
+        };
+        match (known, self.participant_qts_floor) {
+            (Some(known), Some(floor)) => Some(known.max(floor)),
+            (known, floor) => known.or(floor),
         }
+    }
+
+    /// Stores one decision, evicting the oldest-inserted decision at
+    /// [`MEMBER_CACHE_CAPACITY`]. An evicted decision reads as
+    /// unknown, so protection refreshes instead of serving stale.
+    fn insert_entry(&mut self, key: (MemberCacheScope, Option<i64>, i64), entry: MemberCacheEntry) {
+        if self.entries.insert(key, entry).is_none() {
+            self.entries_order.push_back(key);
+        }
+        while self.entries.len() > MEMBER_CACHE_CAPACITY {
+            let Some(oldest) = self.entries_order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        if self.entries_order.len() > MEMBER_CACHE_CAPACITY * 2 {
+            self.entries_order
+                .retain(|queued| self.entries.contains_key(queued));
+        }
+    }
+
+    /// Records a confirmed participant change at `qts`. At
+    /// [`PARTICIPANT_QTS_CAPACITY`] distinct (chat, user) guards the
+    /// map resets: every cached decision drops (compensation, never
+    /// a stale serve) and a floor at the highest qts seen keeps
+    /// pre-reset observations refused for every member.
+    fn note_participant_qts(&mut self, chat_id: i64, user_id: i64, qts: i32) {
+        if !self.last_participant_qts.contains_key(&(chat_id, user_id))
+            && self.last_participant_qts.len() >= PARTICIPANT_QTS_CAPACITY
+        {
+            let floor = self
+                .last_participant_qts
+                .values()
+                .copied()
+                .chain(self.participant_qts_floor)
+                .max();
+            self.participant_qts_floor = floor;
+            self.last_participant_qts.clear();
+            self.participant_qts_by_user.clear();
+            self.entries.clear();
+            self.entries_order.clear();
+        }
+        let last = self
+            .last_participant_qts
+            .entry((chat_id, user_id))
+            .or_insert(qts);
+        *last = (*last).max(qts);
+        let by_user = self.participant_qts_by_user.entry(user_id).or_insert(qts);
+        *by_user = (*by_user).max(qts);
+    }
+
+    /// Highest legacy version applied for a chat, with the capacity
+    /// floor applied so an evicted guard cannot let an older list
+    /// flip the account-admin fact back.
+    fn legacy_version(&self, chat_id: i64) -> Option<i32> {
+        match (
+            self.last_legacy_version.get(&chat_id).copied(),
+            self.legacy_version_floor,
+        ) {
+            (Some(known), Some(floor)) => Some(known.max(floor)),
+            (known, floor) => known.or(floor),
+        }
+    }
+
+    /// Records a legacy participant version, resetting behind a
+    /// conservative floor at [`LEGACY_VERSION_CAPACITY`] chats.
+    /// Legacy versions are per-chat counters, so the floor can sit
+    /// above a quiet chat's genuine next version and its demotion
+    /// would be ignored; the reset therefore also clears every
+    /// account-admin fact (compensation), so no stale positive
+    /// survives behind the floor. Facts re-prove from fresh lists.
+    fn note_legacy_version(&mut self, dispatcher: &mut Dispatcher, chat_id: i64, version: i32) {
+        if !self.last_legacy_version.contains_key(&chat_id)
+            && self.last_legacy_version.len() >= LEGACY_VERSION_CAPACITY
+        {
+            self.legacy_version_floor = self
+                .last_legacy_version
+                .values()
+                .copied()
+                .chain(self.legacy_version_floor)
+                .max();
+            self.last_legacy_version.clear();
+            dispatcher.context.admin_chat_ids.clear();
+        }
+        let last = self.last_legacy_version.entry(chat_id).or_insert(version);
+        *last = (*last).max(version);
     }
 }
 
@@ -1292,7 +1404,7 @@ impl<S: Storage + Send + 'static> Client<S> {
         {
             return Ok(false);
         }
-        cache.entries.insert(
+        cache.insert_entry(
             (scope, chat_id, user_id),
             MemberCacheEntry {
                 decision,
@@ -1568,38 +1680,31 @@ impl<S: Storage + Send + 'static> Client<S> {
             else {
                 continue;
             };
-            let id = stream_id(incoming.channel_id);
-            let stream = load_stream(&mut streams, &*storage, id)?;
-            let before = stream.state;
-            let channel_too_long = channel_too_long_request(&incoming, &before);
-            match stream.apply(&incoming) {
-                GapCheck::Applied => {
-                    // Persist before dispatch (Kurigram's order).
-                    let state = stream.state;
-                    if let Err(error) = storage.set_update_states(&[state]) {
-                        stream.state = before;
-                        return Err(ClientError::Storage(error));
-                    }
-                    if id == 0 {
-                        common_touched = true;
-                    }
-                    queue_too_long_recovery(
-                        channel_too_long,
-                        incoming.channel_id,
-                        &mut recovering_channels,
-                        &mut requests,
-                    );
-                    self.dispatch_accepted_update(&mut dispatcher, incoming.update, &mut outcome)
-                        .await;
-                }
-                GapCheck::Duplicate => outcome.duplicates += 1,
-                GapCheck::Gap { have, got } => {
-                    outcome.gaps.push((id, have, got));
-                    let request = gap_difference_request(incoming.channel_id, &before, staged_date);
-                    push_request(&mut requests, request);
-                    mark_gap_recovery(&incoming, &mut recovering_channels);
-                    held.push(Pending::Update(incoming));
-                }
+            let dispatch = apply_incoming_update(
+                &mut streams,
+                &mut *storage,
+                incoming,
+                staged_date,
+                &mut held,
+                &mut requests,
+                &mut recovering_channels,
+                &mut common_touched,
+                &mut outcome,
+            )?;
+            if let Some(update) = dispatch {
+                // State is persisted above, before the handler runs:
+                // at-most-once delivery and Kurigram's interleaved
+                // order are unchanged. The streams and storage locks
+                // drop around the synchronous user callback so it can
+                // take them (peer lookups, storage save) instead of
+                // deadlocking against the pump (issue #26 item 10);
+                // invalidation still precedes this update's delivery.
+                drop(streams);
+                drop(storage);
+                self.dispatch_accepted_update(&mut dispatcher, update, &mut outcome)
+                    .await;
+                streams = self.inner.streams.lock().await;
+                storage = self.inner.storage.lock().await;
             }
         }
         finalize_seq(
@@ -1710,10 +1815,13 @@ impl<S: Storage + Send + 'static> Client<S> {
                     stream.state = before;
                     return Err(ClientError::Storage(error));
                 }
+                // Confirmed state is persisted above; drop the
+                // streams and storage locks before user callbacks,
+                // exactly like live containers (issue #26 item 10).
+                // Invalidation still precedes each handler delivery.
+                drop(streams);
+                drop(storage);
                 for update in updates {
-                    // Same order as live containers: confirmed state
-                    // persisted above, invalidation next, handler
-                    // delivery last.
                     self.dispatch_accepted_update(&mut dispatcher, update, &mut outcome)
                         .await;
                 }
@@ -2943,10 +3051,19 @@ fn apply_participant_member_update(
         MemberCacheScope::Mute,
         MemberCacheScope::GlobalBan,
     ];
-    let last_qts = cache
-        .last_participant_qts
-        .get(&(view.chat_id, view.user_id))
-        .copied();
+    // The capacity-reset floor counts as the last qts: a guard
+    // evicted by the reset must not let a redelivered pre-reset
+    // update flip the account-admin fact back.
+    let last_qts = match (
+        cache
+            .last_participant_qts
+            .get(&(view.chat_id, view.user_id))
+            .copied(),
+        cache.participant_qts_floor,
+    ) {
+        (Some(known), Some(floor)) => Some(known.max(floor)),
+        (known, floor) => known.or(floor),
+    };
     let threshold = last_qts.map_or(view.qts, |last| last.max(view.qts));
     clear_member_entries(
         cache,
@@ -2963,11 +3080,7 @@ fn apply_participant_member_update(
             matches!(view.new_status, Some("admin" | "creator")),
         );
     }
-    let last = cache
-        .last_participant_qts
-        .entry((view.chat_id, view.user_id))
-        .or_insert(view.qts);
-    *last = (*last).max(view.qts);
+    cache.note_participant_qts(view.chat_id, view.user_id, view.qts);
     outcome
         .member_cache_invalidations
         .push(MemberCacheInvalidation {
@@ -3092,9 +3205,8 @@ fn apply_legacy_member_update(
     if let Some(admin) = change.admin
         && dispatcher.context.me_id == Some(change.user_id)
         && cache
-            .last_legacy_version
-            .get(&change.chat_id)
-            .is_none_or(|last| change.version > *last)
+            .legacy_version(change.chat_id)
+            .is_none_or(|last| change.version > last)
     {
         note_membership(
             &mut dispatcher.context.admin_chat_ids,
@@ -3102,11 +3214,7 @@ fn apply_legacy_member_update(
             admin,
         );
     }
-    let last = cache
-        .last_legacy_version
-        .entry(change.chat_id)
-        .or_insert(change.version);
-    *last = (*last).max(change.version);
+    cache.note_legacy_version(dispatcher, change.chat_id, change.version);
     outcome
         .member_cache_invalidations
         .push(MemberCacheInvalidation {
@@ -3171,16 +3279,14 @@ fn apply_chat_participants_update(
     if let Some(admin) = self_admin
         && version.is_none_or(|version| {
             cache
-                .last_legacy_version
-                .get(&chat_id)
-                .is_none_or(|last| version > *last)
+                .legacy_version(chat_id)
+                .is_none_or(|last| version > last)
         })
     {
         note_membership(&mut dispatcher.context.admin_chat_ids, chat_id, admin);
     }
     if let Some(version) = version {
-        let last = cache.last_legacy_version.entry(chat_id).or_insert(version);
-        *last = (*last).max(version);
+        cache.note_legacy_version(dispatcher, chat_id, version);
     }
     outcome
         .member_cache_invalidations
@@ -3445,7 +3551,7 @@ fn note_admin(dispatcher: &mut Dispatcher, chat_id: i64, administers: bool, left
 
 /// Inserts or removes `id` so the set always matches the latest full
 /// peer the container carried.
-fn note_membership(set: &mut std::collections::HashSet<i64>, id: i64, member: bool) {
+fn note_membership(set: &mut BoundedIdSet, id: i64, member: bool) {
     if member {
         set.insert(id);
     } else {
@@ -4116,6 +4222,59 @@ fn dispatch_isolated(
         Err(_panic) => {
             outcome.handler_panics += 1;
             dispatcher.dispatch_error(&crate::handlers::Event::Lifecycle);
+        }
+    }
+}
+
+/// Applies one incoming update to its stream under the streams and
+/// storage locks: persists the confirmed state before returning the
+/// update for dispatch (Kurigram's order), holds it on a gap, and
+/// counts duplicates. Returns the update to dispatch, if accepted.
+#[allow(clippy::too_many_arguments)]
+fn apply_incoming_update<S: Storage>(
+    streams: &mut HashMap<i64, StreamState>,
+    storage: &mut S,
+    incoming: IncomingUpdate,
+    staged_date: Option<i32>,
+    held: &mut Vec<Pending>,
+    requests: &mut Vec<DifferenceRequest>,
+    recovering_channels: &mut Vec<i64>,
+    common_touched: &mut bool,
+    outcome: &mut UpdatesOutcome,
+) -> Result<Option<TlUpdate>, ClientError> {
+    let id = stream_id(incoming.channel_id);
+    let stream = load_stream(streams, &*storage, id)?;
+    let before = stream.state;
+    let channel_too_long = channel_too_long_request(&incoming, &before);
+    match stream.apply(&incoming) {
+        GapCheck::Applied => {
+            let state = stream.state;
+            if let Err(error) = storage.set_update_states(&[state]) {
+                stream.state = before;
+                return Err(ClientError::Storage(error));
+            }
+            if id == 0 {
+                *common_touched = true;
+            }
+            queue_too_long_recovery(
+                channel_too_long,
+                incoming.channel_id,
+                recovering_channels,
+                requests,
+            );
+            Ok(Some(incoming.update))
+        }
+        GapCheck::Duplicate => {
+            outcome.duplicates += 1;
+            Ok(None)
+        }
+        GapCheck::Gap { have, got } => {
+            outcome.gaps.push((id, have, got));
+            let request = gap_difference_request(incoming.channel_id, &before, staged_date);
+            push_request(requests, request);
+            mark_gap_recovery(&incoming, recovering_channels);
+            held.push(Pending::Update(incoming));
+            Ok(None)
         }
     }
 }
@@ -8565,5 +8724,180 @@ mod tests {
                 .await,
             Err(ClientError::InvalidMemberCacheKey(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn handler_runs_without_streams_or_storage_locks() {
+        // Issue #26 item 10: a synchronous callback must be able to
+        // take the streams/storage locks instead of deadlocking
+        // against the pump holding them across dispatch.
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        let probe = client.clone();
+        let locks_free = Arc::new(StdMutex::new(false));
+        let sink = Arc::clone(&locks_free);
+        client
+            .add_handler(
+                Handler::new(HandlerKind::Message, move |_event| {
+                    let streams_free = probe.inner.streams.try_lock().is_ok();
+                    let storage_free = probe.inner.storage.try_lock().is_ok();
+                    *sink.lock().unwrap() = streams_free && storage_free;
+                    Propagation::NextGroup
+                }),
+                0,
+            )
+            .await;
+        let outcome = client
+            .process_updates_body(&message_container(101, 1, "hello"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.handlers_ran, 1);
+        assert!(*locks_free.lock().unwrap());
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn member_cache_bounds_evict_decisions_and_floor_guards() {
+        // Issue #26 item 9: decisions evict oldest-first at the
+        // declared capacity and read as unknown afterwards.
+        let mut cache = MemberCache::default();
+        for user in 1..=(MEMBER_CACHE_CAPACITY as i64 + 3) {
+            cache.insert_entry(
+                (MemberCacheScope::GlobalBan, None, user),
+                MemberCacheEntry {
+                    decision: MemberCacheDecision::GlobalBanned(false),
+                    observed_qts: None,
+                },
+            );
+        }
+        assert_eq!(cache.entries.len(), MEMBER_CACHE_CAPACITY);
+        assert!(
+            !cache
+                .entries
+                .contains_key(&(MemberCacheScope::GlobalBan, None, 1))
+        );
+        assert!(cache.entries.contains_key(&(
+            MemberCacheScope::GlobalBan,
+            None,
+            MEMBER_CACHE_CAPACITY as i64 + 3
+        )));
+
+        // Participant guards reset behind a floor at capacity: the
+        // map stays bounded, cached decisions drop, and a pre-reset
+        // observation is refused for any member (known_qts floor),
+        // so eviction never reopens a stale-decision window.
+        let mut cache = MemberCache::default();
+        cache.insert_entry(
+            (MemberCacheScope::GlobalBan, None, 7),
+            MemberCacheEntry {
+                decision: MemberCacheDecision::GlobalBanned(false),
+                observed_qts: Some(1),
+            },
+        );
+        for user in 1..=(PARTICIPANT_QTS_CAPACITY as i64) {
+            cache.note_participant_qts(-100, user, 500);
+        }
+        assert_eq!(cache.last_participant_qts.len(), PARTICIPANT_QTS_CAPACITY);
+        assert_eq!(
+            cache.known_qts(MemberCacheScope::GlobalBan, None, 7),
+            Some(500)
+        );
+        cache.note_participant_qts(-100, PARTICIPANT_QTS_CAPACITY as i64 + 1, 501);
+        assert!(cache.last_participant_qts.len() <= PARTICIPANT_QTS_CAPACITY);
+        assert!(cache.entries.is_empty());
+        assert_eq!(
+            cache.known_qts(MemberCacheScope::GlobalBan, None, 7),
+            Some(500)
+        );
+        assert_eq!(
+            cache.known_qts(MemberCacheScope::Rank, Some(-100), 7),
+            Some(500)
+        );
+
+        // Legacy version guards reset behind a floor the same way.
+        let mut cache = MemberCache::default();
+        let mut dispatcher = Dispatcher::new();
+        for chat in 1..=(LEGACY_VERSION_CAPACITY as i64) {
+            cache.note_legacy_version(&mut dispatcher, -chat, 40);
+        }
+        cache.note_legacy_version(&mut dispatcher, -(LEGACY_VERSION_CAPACITY as i64 + 1), 41);
+        assert!(cache.last_legacy_version.len() <= LEGACY_VERSION_CAPACITY);
+        assert_eq!(cache.legacy_version(-1), Some(40));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn legacy_reset_clears_admin_facts_so_low_version_demotion_is_not_stale() {
+        // Legacy versions are per-chat counters: a reset floor raised
+        // by other chats must not leave a stale admin positive behind
+        // when a genuine demotion arrives at a low version.
+        use mgngram_tl::generated::types::Update as TlUpdate;
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.context.me_id = Some(42);
+        dispatcher.context.admin_chat_ids.insert(-77);
+        let mut cache = MemberCache::default();
+        cache.note_legacy_version(&mut dispatcher, -77, 3);
+        for chat in 1..(LEGACY_VERSION_CAPACITY as i64) {
+            cache.note_legacy_version(&mut dispatcher, -1000 - chat, 40);
+        }
+        // One more distinct chat triggers the capacity reset.
+        cache.note_legacy_version(&mut dispatcher, -9999, 41);
+        let mut outcome = UpdatesOutcome::default();
+        apply_legacy_member_update(
+            &mut dispatcher,
+            &mut cache,
+            &TlUpdate::UpdateChatParticipantAdmin {
+                chat_id: 77,
+                user_id: 42,
+                is_admin: false,
+                version: 4,
+            },
+            &mut outcome,
+        );
+        assert!(!dispatcher.context.admin_chat_ids.contains(&-77));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn participant_floor_blocks_stale_redelivery_after_reset() {
+        // After a participant-qts reset, a redelivered pre-reset
+        // update must not flip a refreshed admin fact: the floor
+        // counts as the last qts even when the guard was evicted.
+        use mgngram_tl::generated::types::{ChatParticipant, Update as TlUpdate};
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.context.me_id = Some(42);
+        let mut cache = MemberCache::default();
+        for user in 1..=(PARTICIPANT_QTS_CAPACITY as i64) {
+            cache.note_participant_qts(-100, user, 500);
+        }
+        cache.note_participant_qts(-100, PARTICIPANT_QTS_CAPACITY as i64 + 1, 501);
+        dispatcher.context.admin_chat_ids.insert(-77);
+        let mut outcome = UpdatesOutcome::default();
+        apply_participant_member_update(
+            &mut dispatcher,
+            &mut cache,
+            &TlUpdate::UpdateChatParticipant {
+                chat_id: 77,
+                date: 1_700_000_100,
+                actor_id: 99,
+                user_id: 42,
+                prev_participant: Some(Box::new(ChatParticipant::ChatParticipantAdmin {
+                    user_id: 42,
+                    inviter_id: 99,
+                    date: 1_700_000_000,
+                    rank: None,
+                })),
+                new_participant: Some(Box::new(ChatParticipant::ChatParticipant {
+                    user_id: 42,
+                    inviter_id: 99,
+                    date: 1_700_000_000,
+                    rank: None,
+                })),
+                invite: None,
+                qts: 5,
+            },
+            &mut outcome,
+        );
+        assert!(dispatcher.context.admin_chat_ids.contains(&-77));
     }
 }
