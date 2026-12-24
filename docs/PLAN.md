@@ -6,26 +6,25 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `a958e15` بعد دمج PR رقم 45. CI run رقم 51582770256
-  أخضر على ubuntu-26.04، وAnnotations صفر، و**1949 اختبار** ناجح
-  (294 في mgngram و1652 في mgngram-tl و3 wire).
+- `main` عند `0507479` بعد دمج PR رقم 49، ودفعة types رقم 8
+  (Widget وFormattedText وMessageContent) في PR رقم 48.
+  **1962 اختبار** ناجح على CI (307 في mgngram و1652 في
+  mgngram-tl و3 wire).
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
   recover_gaps سلّم الرسالة التانية من غير إعادة تسليم الأولى.
 - المرحلة 5 شغالة: enums وأخطاء RPC والـparser وfile_id ودفعات
   types من 1 ل6 اتدمجت (PR أرقام 13 ل17 و19 ل21)، وStory في
-  PR رقم 28 اتدمج بعد نهاية التدقيق. دفعة 9: أنواع auth/session
-  (ActiveSession وActiveSessions وSentCode وTermsOfService
-  وPhoneNumberAuthenticationSettings وإعدادات Firebase) في
-  types/auth.rs بحقول Kurigram والraw محفوظ كامل.
+  PR رقم 28 اتدمج بعد نهاية التدقيق. دفعة 9 أنواع auth/session اتدمجت في PR رقم 49، ودفعة 8
+  Widget وFormattedText وMessageContent في PR رقم 48.
 - تدقيق 22 ل26: الدفعات كلها اتدمجت لحد PR رقم 45 (أرقام 27
   و29 ل45 عدا 28 بتاع Story)، بما فيها باقي بندي 11 و12 في PR رقم
   44 وقناة updates المحدودة من بند 9 في PR رقم 45. الـIssues
   الخمسة اتقفلت بملخص مكتوب لكل واحدة بعد التحقق بندًا بندًا.
   باقيان معلنان من رقم 26 لمرحلة 6: تعبئة linked_channel من
   ChatFull، وDC migration الكاملة مع طبقة methods.
-- اللي جاي: دمج PR رقم 28 بعد المراجعة، وبعدها باقي
+- اللي جاي: باقي
   دفعات الـ535 type على دفعات صغيرة معلنة، وبعد ثبات
   types/parser تيجي methods المرحلة 6، ثم الميديا والمكالمات
   داخل mgngram نفسه. بنود مفتوحة معلنة: WEB proxy carrier.
@@ -109,7 +108,7 @@
   إبطال كاش الرتب على أحداث chat member وتعويضه عند الاستدراك.
 - الإثبات الحي تم زي ما هو موثق في المرحلة 3 والحالة الحالية.
 
-## المرحلة 5: الـ types والـ parser — شغالة، دفعات 1 ل6 اتدمجت وStory جاهز للمراجعة
+## المرحلة 5: الـ types والـ parser — شغالة، دفعات 1 ل7 و9 اتدمجت ودفعة 8 في PR رقم 48
 
 - أول شريحة: الـ enums الـ 46 كلهم، وأخطاء RPC بجدول Kurigram الكامل
   (945 خطأ معروف)، وparser الـ HTML والـ Markdown رايح جاي مع entities
@@ -165,12 +164,16 @@
   للskipped أو min جوه الـparser). اللي لسه بره ومعلن: MediaArea
   وStoryView وWidget وFormattedText وMessageContent، وبند Message
   في PARITY لسه غير معلم.
+- دفعة 8 في PR رقم 48: Widget بشكل Kurigram (html من فك ضغط
+  zlib/gzip محدود، والفشل أو html الفاضي يرجع None) وFormattedText
+  بـparse_mode وMessageContent بحقول الميديا الكاملة بما فيها Story،
+  مربوطين في Message. دفعة 9 أنواع auth/session اتدمجت في PR رقم 49.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier.
   الإثبات الحي للرسائل تم.
-- تدقيق Issues رقم 22 ل26 بيوقف دفعات types الجديدة لحد ما بنوده
-  تخلص؛ PR رقم 28 بتاع Story مستني من غير دمج لحد نهاية التدقيق.
+- تدقيق Issues رقم 22 ل26 خلص واتقفل، وStory اتدمج في PR رقم 28
+  بعد نهاية التدقيق.
   أول دفعة اتدمجت في PR رقم 27 عند bd91242 (بانك parser على العربي،
   وحد 16 MiB لطول الباكت وفك gzip). دفعة باقي رقم 22 الخاصة
   بـ TL/file_id في PR رقم 29: حد عمق recursion، ورفض عناصر vector
