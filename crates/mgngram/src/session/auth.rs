@@ -18,7 +18,7 @@ use crate::connection::transport::{TcpTransport, TransportKind};
 use crate::crypto::{aes, prime, rsa};
 
 /// The result of a successful auth key creation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthKey {
     /// The 256-byte auth key.
     pub key: [u8; 256],
@@ -26,6 +26,17 @@ pub struct AuthKey {
     pub server_salt: i64,
     /// Server time minus local time, in seconds.
     pub time_offset: f64,
+}
+
+impl std::fmt::Debug for AuthKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The auth key itself never prints (issue #23).
+        f.debug_struct("AuthKey")
+            .field("key", &"<redacted>")
+            .field("server_salt", &self.server_salt)
+            .field("time_offset", &self.time_offset)
+            .finish()
+    }
 }
 
 /// Creates a new auth key against the given DC address, retrying the whole
@@ -482,5 +493,15 @@ mod tests {
             &auth_key,
             &expected[..15]
         ));
+    }
+    #[test]
+    fn auth_key_debug_redacts_the_key() {
+        let auth = AuthKey {
+            key: [0xab; 256],
+            server_salt: 7,
+            time_offset: 0.0,
+        };
+        let debug = format!("{auth:?}");
+        assert!(!debug.contains("171"), "{debug}");
     }
 }
