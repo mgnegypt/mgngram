@@ -183,6 +183,12 @@ pub fn modpow_bytes(base: &[u8], exponent: &[u8], modulus: &[u8]) -> Vec<u8> {
     let base = BigUint::from_bytes_be(base);
     let exponent = BigUint::from_bytes_be(exponent);
     let modulus = BigUint::from_bytes_be(modulus);
+    if modulus == BigUint::ZERO {
+        // A zero modulus has no residue; return empty instead of
+        // panicking on division by zero (issue #25). Callers validate
+        // the DH prime before this point, so empty means invalid input.
+        return Vec::new();
+    }
     let result = base.modpow(&exponent, &modulus).to_bytes_be();
     let mut out = vec![0u8; modulus.to_bytes_be().len().max(result.len())];
     let start = out.len() - result.len();
@@ -269,6 +275,12 @@ mod tests {
     fn dh_prime_is_256_bytes() {
         assert_eq!(CURRENT_DH_PRIME.len(), 512);
         assert_eq!(dh_prime_bytes().len(), 256);
+    }
+
+    #[test]
+    fn modpow_zero_modulus_does_not_panic() {
+        assert_eq!(modpow_bytes(&[2], &[10], &[0]), Vec::<u8>::new());
+        assert_eq!(modpow_bytes(&[2], &[10], &[]), Vec::<u8>::new());
     }
 
     #[test]
