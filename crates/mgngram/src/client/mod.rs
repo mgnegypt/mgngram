@@ -5553,7 +5553,6 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn flood_wait_and_migrate_errors_parse() {
         assert_eq!(flood_wait_seconds("FLOOD_WAIT_10"), Some(10));
