@@ -20,7 +20,8 @@ use crate::enums::{MessageMediaType, MessageServiceType};
 use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::chat::Chat;
-use crate::types::content::{FormattedText, MessageContent, Widget};
+use crate::types::content::{MessageContent, Widget};
+use crate::types::story::Story;
 use crate::types::interaction::{
     ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
 };
@@ -96,6 +97,7 @@ pub struct Message {
     pub giveaway_winners: Option<GiveawayWinners>,
     pub paid_media: Option<PaidMediaInfo>,
     pub checklist: Option<Checklist>,
+    pub story: Option<Story>,
     pub widget: Option<Widget>,
     pub media_content: Option<MessageContent>,
     pub media_group_id: Option<i64>,
@@ -185,6 +187,7 @@ impl Message {
             giveaway_winners: None,
             paid_media: None,
             checklist: None,
+            story: None,
             widget: None,
             media_content: None,
             media_group_id: None,
@@ -387,16 +390,7 @@ impl Message {
                     message.text = body;
                     message.entities = parsed_entities;
                 }
-                if raw_media.is_some() {
-                    let caption = message.caption.clone().map(|text| {
-                        FormattedText::new(
-                            text,
-                            message.caption_entities.clone().unwrap_or_default(),
-                        )
-                    });
-                    message.media_content =
-                        Some(content_from_message(&message, caption, raw_media.as_ref()));
-                }
+                message.media_content = raw_media.as_ref().map(MessageContent::from_media);
                 message
             }
         };
@@ -470,13 +464,7 @@ impl Message {
             message.text = body;
             message.entities = parsed_entities;
         }
-        if raw_media.is_some() {
-            let caption = message.caption.clone().map(|text| {
-                FormattedText::new(text, message.caption_entities.clone().unwrap_or_default())
-            });
-            message.media_content =
-                Some(content_from_message(&message, caption, raw_media.as_ref()));
-        }
+        message.media_content = raw_media.as_ref().map(MessageContent::from_media);
         message.link_preview_options =
             LinkPreviewOptions::from_media(media.as_deref(), first_url(text), None);
         message.reply_markup = reply_markup
@@ -710,6 +698,7 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
         }
         RawMessageMedia::MessageMediaStory { .. } => {
             message.media_type = Some(MessageMediaType::Story);
+            message.story = Story::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaGiveaway { .. } => {
@@ -738,38 +727,6 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
             true
         }
     }
-}
-
-fn content_from_message(
-    message: &Message,
-    caption: Option<FormattedText>,
-    raw: Option<&RawMessageMedia>,
-) -> MessageContent {
-    let mut content = MessageContent::from_media(message.media_type, caption, raw);
-    content.photo.clone_from(&message.photo);
-    content.document.clone_from(&message.document);
-    content.animation.clone_from(&message.animation);
-    content.audio.clone_from(&message.audio);
-    content.voice.clone_from(&message.voice);
-    content.video.clone_from(&message.video);
-    content.video_note.clone_from(&message.video_note);
-    content.sticker.clone_from(&message.sticker);
-    content.contact.clone_from(&message.contact);
-    content.location.clone_from(&message.location);
-    content.venue.clone_from(&message.venue);
-    content.game.clone_from(&message.game);
-    content.invoice.clone_from(&message.invoice);
-    content.poll.clone_from(&message.poll);
-    content.dice.clone_from(&message.dice);
-    content.web_page.clone_from(&message.web_page);
-    content.giveaway.clone_from(&message.giveaway);
-    content
-        .giveaway_winners
-        .clone_from(&message.giveaway_winners);
-    content.paid_media.clone_from(&message.paid_media);
-    content.checklist.clone_from(&message.checklist);
-    content.widget.clone_from(&message.widget);
-    content
 }
 
 /// Kurigram's document-attribute dispatch, in its exact priority

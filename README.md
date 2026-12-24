@@ -17,11 +17,8 @@ Kurigram هي هي، إعادة كتابة من الصفر بلغة Rust، بك�
 اتبعتت أثناء الإيقاف من غير إعادة تسليم اللي قبلها.
 
 المرحلة 5 شغالة: الـenums وأخطاء RPC والـparser وfile_id ودفعات types
-من 1 ل6 اتدمجت، وPR رقم 28 بتاع Story محجوز لحد ما تدقيق Issues رقم
-22 ل26 يخلص. دفعات التدقيق كلها اتدمجت لحد PR رقم 45 (قناة updates
-محدودة بحد ذاكرة معلن 1024 جسم وتقدم ردود مستقل عن استهلاك
-التحديثات)، والـIssues الخمسة لسه مفتوحة رسميا لحد الإغلاق بملخص
-بعد هذه المزامنة.
+من 1 ل6 اتدمجت، وStory اتدمج في PR رقم 28 بعد ما تدقيق Issues رقم 22 ل26 خلص
+واتقفل بملخصات مكتوبة.
 
 دفعة باقي رقم 26 بنود 11 و12 في PR رقم 44 (اتدمجت):
 `me_username` بيترجع بعد restart من كاش peers ففلاتر
@@ -30,15 +27,13 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 و`invoke` بيستنى FloodWait لحد `sleep_threshold` (الافتراضي 10
 ثواني) بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة
 ويعيد المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن
-وconnect الجاري بيتلغي بـstop. الاختبارات وصلت 1949 مع دفعة قناة updates.
-دفعة types رقم 8: Widget وFormattedText وMessageContent بحقول
-صريحة وraw كامل مربوطين في Message، وتدقيق Issues رقم 22 ل26
-خلص واتقفل بملخصات مكتوبة، وStory اتدمج في PR28.
+وconnect الجاري بيتلغي بـstop. دفعة types رقم 8: Widget وFormattedText وMessageContent بشكل
+Kurigram مربوطين في Message.
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
-عند `main` رقم `a958e15` (2026-12-24): CI run رقم 51582770256 أخضر على
-ubuntu-26.04 وAnnotations صفر و**1949 اختبار** ناجح. المكتبة لسه مش
+عند `main` رقم `5a52a77` (2026-12-24) مع دفعة types رقم 8:
+**1958 اختبار** ناجح على CI. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
