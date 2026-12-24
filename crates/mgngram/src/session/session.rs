@@ -376,14 +376,41 @@ impl Session {
     }
 
     /// Starts the ping worker: `ping_delay_disconnect` every 5 seconds,
-    /// as Kurigram's `ping_worker` does.
+    /// as Kurigram's `ping_worker` does. The worker holds only a weak
+    /// reference and ends on stop or on a send error, so it never
+    /// keeps the session (and its auth key) alive past its lifetime.
     pub fn start_ping_worker(&self) {
-        let session = self.clone();
+        let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let session = Session { inner };
+                // Register for the stop signal before checking the
+                // flag, so a stop landing between the check and the
+                // sleep is not lost.
+                let stopped_during_sleep = {
+                    let notified = session.inner.stop_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if session.is_stopped() {
+                        true
+                    } else {
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_secs(5)) => false,
+                            () = &mut notified => true,
+                        }
+                    }
+                };
+                if stopped_during_sleep {
+                    break;
+                }
+                if session.is_stopped() {
+                    break;
+                }
                 let ping_id = session.next_msg_id().await;
-                let _ = session
+                if session
                     .send_body(
                         PingDelayDisconnect {
                             ping_id,
@@ -393,7 +420,14 @@ impl Session {
                         false,
                         false,
                     )
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                // Drop the strong reference before sleeping again so
+                // the worker alone never extends the session lifetime.
+                drop(session);
             }
         });
     }
@@ -431,17 +465,7 @@ impl Session {
             ) else {
                 continue;
             };
-            let messages = if message.body.0.starts_with(&MsgContainer::ID.to_le_bytes()) {
-                match MsgContainer::from_bytes(&message.body.0) {
-                    Ok(container) => container.messages,
-                    Err(_) => continue,
-                }
-            } else {
-                vec![message]
-            };
-            for msg in messages {
-                self.handle_message(msg, &updates).await;
-            }
+            self.handle_message(message, &updates).await;
             self.flush_acks().await;
         }
         // The session is dead however the loop ended (stop, transport
@@ -484,80 +508,115 @@ impl Session {
     }
 
     async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
-        if msg.seq_no % 2 != 0 {
-            self.inner.pending_acks.lock().await.push(msg.msg_id);
-        }
-        let body = &msg.body.0;
-        if body.len() < 4 {
-            return;
-        }
-        let constructor = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-        match constructor {
-            0xf35c_6d01 => {
-                // rpc_result
-                if let Ok(RpcResult::RpcResult { req_msg_id, result }) = RpcResult::from_bytes(body)
-                {
-                    let result_bytes = inflate_if_packed(&result.0);
-                    let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
-                        match RpcError::from_bytes(&result_bytes) {
-                            Ok(RpcError::RpcError {
-                                error_code,
-                                error_message,
-                            }) => Err(SessionError::Rpc {
-                                code: error_code,
-                                message: error_message,
-                            }),
-                            _ => Err(SessionError::Malformed("bad rpc_error".to_owned())),
-                        }
-                    } else {
-                        Ok(result_bytes)
-                    };
-                    self.resolve(req_msg_id, result).await;
-                }
+        // Iterative dispatch with a depth bound: gzip_packed bodies
+        // are inflated (size-capped) before routing and MsgContainer
+        // messages are unpacked recursively, so a top-level
+        // gzip_packed rpc_result or a nested container reaches the
+        // same routing as a plain message instead of falling through
+        // to the updates channel or being dropped.
+        const MAX_DISPATCH_DEPTH: usize = 4;
+        let mut stack: Vec<(Message, usize)> = vec![(msg, 0)];
+        while let Some((msg, depth)) = stack.pop() {
+            if depth > MAX_DISPATCH_DEPTH {
+                continue;
             }
-            0x3477_73c5 => {
-                // pong
-                if let Ok(Pong::Pong { msg_id, .. }) = Pong::from_bytes(body) {
-                    self.resolve(msg_id, Ok(body.clone())).await;
-                }
+            let body = inflate_if_packed(&msg.body.0);
+            if body.len() < 4 {
+                continue;
             }
-            0xedab_447b | 0xa7ef_f811 => {
-                // bad_server_salt / bad_msg_notification
-                if let Ok(notification) = BadMsgNotification::from_bytes(body) {
-                    match notification {
-                        BadMsgNotification::BadServerSalt {
-                            bad_msg_id,
-                            new_server_salt,
-                            ..
-                        } => {
-                            *self.inner.salt.lock().await = new_server_salt;
-                            self.resolve(
+            let constructor = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+            if constructor == MsgContainer::ID {
+                if let Ok(container) = MsgContainer::from_bytes(&body) {
+                    // Push reversed so contained messages dispatch in
+                    // wire order.
+                    for inner in container.messages.into_iter().rev() {
+                        stack.push((inner, depth + 1));
+                    }
+                }
+                continue;
+            }
+            if msg.seq_no % 2 != 0 {
+                self.inner.pending_acks.lock().await.push(msg.msg_id);
+            }
+            match constructor {
+                0xf35c_6d01 => {
+                    // rpc_result
+                    if let Ok(RpcResult::RpcResult { req_msg_id, result }) =
+                        RpcResult::from_bytes(&body)
+                    {
+                        let result_bytes = inflate_if_packed(&result.0);
+                        let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
+                            match RpcError::from_bytes(&result_bytes) {
+                                Ok(RpcError::RpcError {
+                                    error_code,
+                                    error_message,
+                                }) => Err(SessionError::Rpc {
+                                    code: error_code,
+                                    message: error_message,
+                                }),
+                                _ => Err(SessionError::Malformed("bad rpc_error".to_owned())),
+                            }
+                        } else {
+                            Ok(result_bytes)
+                        };
+                        self.resolve(req_msg_id, result).await;
+                    }
+                }
+                0x3477_73c5 => {
+                    // pong
+                    if let Ok(Pong::Pong { msg_id, .. }) = Pong::from_bytes(&body) {
+                        self.resolve(msg_id, Ok(body.clone())).await;
+                    }
+                }
+                0xedab_447b | 0xa7ef_f811 => {
+                    // bad_server_salt / bad_msg_notification
+                    if let Ok(notification) = BadMsgNotification::from_bytes(&body) {
+                        match notification {
+                            BadMsgNotification::BadServerSalt {
                                 bad_msg_id,
-                                Err(SessionError::Malformed("bad_server_salt".to_owned())),
-                            )
-                            .await;
-                        }
-                        BadMsgNotification::BadMsgNotification { bad_msg_id, .. } => {
-                            self.resolve(
-                                bad_msg_id,
-                                Err(SessionError::Malformed("bad_msg_notification".to_owned())),
-                            )
-                            .await;
+                                new_server_salt,
+                                ..
+                            } => {
+                                *self.inner.salt.lock().await = new_server_salt;
+                                self.resolve(
+                                    bad_msg_id,
+                                    Err(SessionError::Malformed("bad_server_salt".to_owned())),
+                                )
+                                .await;
+                            }
+                            BadMsgNotification::BadMsgNotification { bad_msg_id, .. } => {
+                                self.resolve(
+                                    bad_msg_id,
+                                    Err(SessionError::Malformed("bad_msg_notification".to_owned())),
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
-            }
-            0xae50_0895 => {
-                // future_salts, routed by req_msg_id inside the body
-                if let Ok(salts) = mgngram_tl::core::FutureSalts::from_bytes(body) {
-                    self.resolve(salts.req_msg_id, Ok(body.clone())).await;
+                0xae50_0895 => {
+                    // future_salts, routed by req_msg_id inside the body
+                    if let Ok(salts) = mgngram_tl::core::FutureSalts::from_bytes(&body) {
+                        self.resolve(salts.req_msg_id, Ok(body.clone())).await;
+                    }
                 }
-            }
-            0x9ec2_0908 | 0x62d6_b459 | 0x73f1_f8dc => {
-                // new_session_created, msgs_ack, nested container: no waiter
-            }
-            _ => {
-                let _ = updates.send(inflate_if_packed(body));
+                0x9ec2_0908 => {
+                    // new_session_created#9ec20908 first_msg_id:long
+                    // unique_id:long server_salt:long. Adopt the salt
+                    // the server issued for this session; ignoring it
+                    // leaves later sends on a stale salt.
+                    if body.len() >= 28 {
+                        let server_salt =
+                            i64::from_le_bytes(body[20..28].try_into().unwrap_or([0; 8]));
+                        *self.inner.salt.lock().await = server_salt;
+                    }
+                }
+                0x62d6_b459 => {
+                    // msgs_ack: no waiter
+                }
+                _ => {
+                    let _ = updates.send(body);
+                }
             }
         }
     }
@@ -975,6 +1034,186 @@ mod tests {
             );
             previous_msg_id = msg_id;
         }
+    }
+
+    fn gzip_packed_body(inner: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(inner).unwrap();
+        mgngram_tl::core::GzipPacked {
+            packed_data: encoder.finish().unwrap(),
+        }
+        .to_bytes()
+    }
+
+    fn rpc_result_body(req_msg_id: i64, result: &[u8]) -> Vec<u8> {
+        RpcResult::RpcResult {
+            req_msg_id,
+            result: RawObject(result.to_vec()),
+        }
+        .to_bytes()
+    }
+
+    async fn register_waiter(
+        session: &Session,
+        msg_id: i64,
+    ) -> oneshot::Receiver<Result<Vec<u8>, SessionError>> {
+        let (sender, receiver) = oneshot::channel();
+        session.inner.pending.lock().await.insert(msg_id, sender);
+        receiver
+    }
+
+    #[tokio::test]
+    async fn ping_worker_exits_on_stop_and_releases_the_session() {
+        // Issue #25 item 1: the ping worker must not keep the session
+        // (and its auth_key) alive forever after stop().
+        let (session, release, server) = held_session().await;
+        let weak = Arc::downgrade(&session.inner);
+        session.start_ping_worker();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        session.stop().await;
+        drop(session);
+        for _ in 0..200 {
+            if weak.upgrade().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            weak.upgrade().is_none(),
+            "ping worker leaked the session after stop"
+        );
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn top_level_gzip_packed_rpc_result_resolves_the_waiter() {
+        // Issue #25 item 5: a top-level gzip_packed body must be
+        // inflated before routing, not sent to the updates channel.
+        let (session, release, server) = held_session().await;
+        let receiver = register_waiter(&session, 4242).await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let body = gzip_packed_body(&rpc_result_body(4242, &[9, 9, 9, 9]));
+        session
+            .handle_message(
+                Message {
+                    msg_id: 100,
+                    seq_no: 1,
+                    body: RawObject(body),
+                },
+                &updates_tx,
+            )
+            .await;
+        let result = tokio::time::timeout(Duration::from_secs(2), receiver)
+            .await
+            .expect("gzip_packed rpc_result must resolve the waiter")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, vec![9, 9, 9, 9]);
+        assert!(updates_rx.try_recv().is_err());
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn nested_container_and_gzip_container_messages_are_dispatched() {
+        // Issue #25 item 5: nested MsgContainer messages and a
+        // gzip_packed container must reach handle_message routing.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+
+        let receiver = register_waiter(&session, 777).await;
+        let inner = MsgContainer {
+            messages: vec![Message {
+                msg_id: 200,
+                seq_no: 1,
+                body: RawObject(rpc_result_body(777, &[1, 2, 3, 4])),
+            }],
+        };
+        let outer = MsgContainer {
+            messages: vec![Message {
+                msg_id: 201,
+                seq_no: 0,
+                body: RawObject(inner.to_bytes()),
+            }],
+        };
+        session
+            .handle_message(
+                Message {
+                    msg_id: 202,
+                    seq_no: 0,
+                    body: RawObject(outer.to_bytes()),
+                },
+                &updates_tx,
+            )
+            .await;
+        let result = tokio::time::timeout(Duration::from_secs(2), receiver)
+            .await
+            .expect("nested container rpc_result must resolve the waiter")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, vec![1, 2, 3, 4]);
+
+        let receiver = register_waiter(&session, 888).await;
+        let container = MsgContainer {
+            messages: vec![Message {
+                msg_id: 300,
+                seq_no: 1,
+                body: RawObject(rpc_result_body(888, &[5, 6, 7, 8])),
+            }],
+        };
+        session
+            .handle_message(
+                Message {
+                    msg_id: 301,
+                    seq_no: 0,
+                    body: RawObject(gzip_packed_body(&container.to_bytes())),
+                },
+                &updates_tx,
+            )
+            .await;
+        let result = tokio::time::timeout(Duration::from_secs(2), receiver)
+            .await
+            .expect("gzip_packed container rpc_result must resolve the waiter")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, vec![5, 6, 7, 8]);
+        assert!(updates_rx.try_recv().is_err());
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_session_created_adopts_the_server_salt() {
+        // Issue #25 item 5: new_session_created carries server_salt;
+        // ignoring it leaves the session sending with a stale salt.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, _updates_rx) = mpsc::unbounded_channel();
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x9ec2_0908u32.to_le_bytes());
+        body.extend_from_slice(&111i64.to_le_bytes());
+        body.extend_from_slice(&222i64.to_le_bytes());
+        body.extend_from_slice(&0x1122_3344_5566_7788i64.to_le_bytes());
+        session
+            .handle_message(
+                Message {
+                    msg_id: 400,
+                    seq_no: 1,
+                    body: RawObject(body),
+                },
+                &updates_tx,
+            )
+            .await;
+        assert_eq!(
+            *session.inner.salt.lock().await,
+            0x1122_3344_5566_7788,
+            "new_session_created server_salt must be adopted"
+        );
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
     }
 
     #[test]
