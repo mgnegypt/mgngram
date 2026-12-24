@@ -720,19 +720,19 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputPollMedia`
 - [ ] `InputPollOption`
 - [ ] `InputPollOptionMedia`
-- [ ] `InputPrivacyRule`
-- [ ] `InputPrivacyRuleAllowAll`
-- [ ] `InputPrivacyRuleAllowBots`
-- [ ] `InputPrivacyRuleAllowChats`
-- [ ] `InputPrivacyRuleAllowCloseFriends`
-- [ ] `InputPrivacyRuleAllowContacts`
-- [ ] `InputPrivacyRuleAllowPremium`
-- [ ] `InputPrivacyRuleAllowUsers`
-- [ ] `InputPrivacyRuleDisallowAll`
-- [ ] `InputPrivacyRuleDisallowBots`
-- [ ] `InputPrivacyRuleDisallowChats`
-- [ ] `InputPrivacyRuleDisallowContacts`
-- [ ] `InputPrivacyRuleDisallowUsers`
+- [x] `InputPrivacyRule`
+- [x] `InputPrivacyRuleAllowAll`
+- [x] `InputPrivacyRuleAllowBots`
+- [x] `InputPrivacyRuleAllowChats`
+- [x] `InputPrivacyRuleAllowCloseFriends`
+- [x] `InputPrivacyRuleAllowContacts`
+- [x] `InputPrivacyRuleAllowPremium`
+- [x] `InputPrivacyRuleAllowUsers`
+- [x] `InputPrivacyRuleDisallowAll`
+- [x] `InputPrivacyRuleDisallowBots`
+- [x] `InputPrivacyRuleDisallowChats`
+- [x] `InputPrivacyRuleDisallowContacts`
+- [x] `InputPrivacyRuleDisallowUsers`
 - [ ] `InputRichBlock`
 - [ ] `InputRichBlockListItem`
 - [ ] `InputRichBlockParagraph`
