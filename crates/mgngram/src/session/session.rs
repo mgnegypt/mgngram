@@ -2,7 +2,7 @@
 // core: invoke with rpc_result routing, acks, bad-salt recovery, future
 // salts, ping, and an updates channel for everything that is not a reply.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -63,28 +63,106 @@ type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Vec<u8>, SessionErr
 /// Capacity of the bounded updates channel between the session
 /// receive loop and the client's updates pump (issue #26 item 9).
 ///
-/// Full behavior is backpressure, declared: when the channel is
-/// full the receive loop waits instead of reading the next packet,
-/// so no accepted update is dropped or reordered and nothing is
-/// confirmed to the client (state persisted, handler run) before
-/// the pump actually takes it, which keeps at-most-once and the
-/// rank-cache invalidation order intact. The wait ends on
-/// `Session::stop` or when the receiver is gone, so a dead
-/// consumer cannot wedge the loop. A direct `Session` consumer
-/// that keeps the receiver but stops draining does not end the
-/// session by itself: while routing waits, the receive loop does
-/// not read the transport, so a transport close (including the
-/// server's ping-delay disconnect) is not observed. Such a caller
-/// must call `stop` or drop the receiver to end the blocked
-/// session. The `Client` path differs: its ping watchdog calls
-/// `stop` after repeated ping timeouts. Recovery after that stop
-/// depends on configuration: the default `skip_updates=true`
-/// replaces the cursor with a fresh `getState` value and skips
-/// the cancelled and other undelivered updates, while
-/// `skip_updates=false` resumes difference catch-up from the
-/// last persisted cursor. Updates already queued in the channel
-/// are still delivered to the pump before it observes the close.
-pub const UPDATES_CHANNEL_CAPACITY: usize = 1024;
+/// Reply progress is separated from update consumption
+/// (`CodeRabbit` Major on PR #45): routing an update never waits
+/// for channel room, so a full channel cannot block the receive
+/// loop from dispatching `rpc_result`, `pong`, or
+/// `bad_server_salt` bodies the pump itself may be awaiting.
+/// Updates that do not fit the channel wait in a bounded spill
+/// queue ([`UPDATES_SPILL_CAPACITY`]) owned by the receive loop
+/// and move into the channel in wire order as the pump drains;
+/// the declared memory bound is the sum of both capacities,
+/// 1024 bodies. Nothing is confirmed to the client (state
+/// persisted, handler run) before the pump actually takes an
+/// update, which keeps at-most-once, persist-before-delivery,
+/// and the rank-cache invalidation order intact.
+///
+/// Overflow past the spill bound ends the session loudly
+/// instead of dropping silently or wedging: pending RPC
+/// waiters fail at once, updates already in the channel are
+/// still delivered before the pump observes the close, and the
+/// undelivered remainder is recovered per configuration (the
+/// default `skip_updates=true` writes a fresh `getState`
+/// cursor and skips it, `skip_updates=false` resumes
+/// difference catch-up from the last persisted cursor, which
+/// never advanced past undelivered updates). A direct
+/// `Session` consumer that keeps the receiver but stops
+/// draining does not end the session by itself until the spill
+/// bound is reached; such a caller must call `stop` or drop
+/// the receiver to end it sooner. The `Client` path also has
+/// its ping watchdog, which calls `stop` after repeated ping
+/// timeouts.
+pub const UPDATES_CHANNEL_CAPACITY: usize = 512;
+
+/// Capacity of the receive loop's bounded spill queue for
+/// updates that arrive while the updates channel is full; see
+/// [`UPDATES_CHANNEL_CAPACITY`] for the total declared bound.
+pub const UPDATES_SPILL_CAPACITY: usize = 512;
+
+/// The receive loop's update outlet: a bounded channel to the
+/// pump plus a bounded spill queue, so routing an update never
+/// waits and reply/control bodies in later packets (or later
+/// in the same container) always progress.
+struct UpdatesSink {
+    tx: mpsc::Sender<Vec<u8>>,
+    spill: VecDeque<Vec<u8>>,
+    spill_capacity: usize,
+}
+
+impl UpdatesSink {
+    fn new(tx: mpsc::Sender<Vec<u8>>) -> Self {
+        Self::with_spill_capacity(tx, UPDATES_SPILL_CAPACITY)
+    }
+
+    fn with_spill_capacity(tx: mpsc::Sender<Vec<u8>>, spill_capacity: usize) -> Self {
+        Self {
+            tx,
+            spill: VecDeque::new(),
+            spill_capacity,
+        }
+    }
+
+    /// Queues one update body without waiting. Returns `false`
+    /// when the receiver is gone or the spill bound is reached;
+    /// the caller then ends the session loudly (see
+    /// [`UPDATES_CHANNEL_CAPACITY`]).
+    fn push(&mut self, body: Vec<u8>) -> bool {
+        if self.spill.is_empty() {
+            match self.tx.try_send(body) {
+                Ok(()) => return true,
+                Err(mpsc::error::TrySendError::Full(body)) => {
+                    if self.spill_capacity == 0 {
+                        return false;
+                    }
+                    self.spill.push_back(body);
+                    return true;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return false,
+            }
+        }
+        if self.spill.len() >= self.spill_capacity {
+            return false;
+        }
+        self.spill.push_back(body);
+        true
+    }
+
+    /// Moves spilled updates into the channel in wire order as
+    /// room allows. Returns `false` when the receiver is gone.
+    fn flush(&mut self) -> bool {
+        while let Some(body) = self.spill.pop_front() {
+            match self.tx.try_send(body) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(body)) => {
+                    self.spill.push_front(body);
+                    return true;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return false,
+            }
+        }
+        true
+    }
+}
 
 struct Inner {
     sender: Mutex<TcpTransportSender>,
@@ -486,6 +564,7 @@ impl Session {
     }
 
     async fn recv_loop(&self, updates: mpsc::Sender<Vec<u8>>) {
+        let mut sink = UpdatesSink::new(updates);
         loop {
             let packet = {
                 // Register for the stop signal before checking the
@@ -498,12 +577,37 @@ impl Session {
                     break;
                 }
                 let mut receiver = self.inner.receiver.lock().await;
-                tokio::select! {
-                    packet = receiver.recv() => match packet {
-                        Ok(Some(packet)) => packet,
-                        _ => break,
-                    },
-                    () = &mut notified => break,
+                if sink.spill.is_empty() {
+                    tokio::select! {
+                        packet = receiver.recv() => match packet {
+                            Ok(Some(packet)) => packet,
+                            _ => break,
+                        },
+                        () = &mut notified => break,
+                    }
+                } else {
+                    // Spilled updates wait for channel room while
+                    // the next packet is still read and routed, so
+                    // replies progress even when the pump is busy.
+                    tokio::select! {
+                        biased;
+                        permit = sink.tx.reserve() => {
+                            match permit {
+                                Ok(permit) => {
+                                    if let Some(body) = sink.spill.pop_front() {
+                                        permit.send(body);
+                                    }
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        packet = receiver.recv() => match packet {
+                            Ok(Some(packet)) => packet,
+                            _ => break,
+                        },
+                        () = &mut notified => break,
+                    }
                 }
             };
             if packet.len() == 4 {
@@ -518,7 +622,12 @@ impl Session {
             ) else {
                 continue;
             };
-            self.handle_message(message, &updates).await;
+            if !self.handle_message(message, &mut sink).await {
+                break;
+            }
+            if !sink.flush() {
+                break;
+            }
             self.flush_acks().await;
         }
         // The session is dead however the loop ended (stop, transport
@@ -526,7 +635,8 @@ impl Session {
         // any send_body waiting on the sender lock before failing the
         // waiters, so a later send is rejected as session closed
         // instead of registering a waiter nothing will ever fail.
-        // Dropping `updates` here closes the channel for the pump.
+        // Dropping `sink` here closes the channel for the pump
+        // after the bodies already queued in it are delivered.
         self.inner
             .stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -617,7 +727,10 @@ impl Session {
             .is_ok()
     }
 
-    async fn handle_message(&self, msg: Message, updates: &mpsc::Sender<Vec<u8>>) {
+    /// Returns `false` when update overflow or a gone receiver
+    /// ends the session; the receive loop then breaks and fails
+    /// pending waiters.
+    async fn handle_message(&self, msg: Message, sink: &mut UpdatesSink) -> bool {
         // Iterative dispatch with a depth bound: gzip_packed bodies
         // are inflated (size-capped) before routing and MsgContainer
         // messages are unpacked recursively, so a top-level
@@ -658,9 +771,11 @@ impl Session {
             if msg.seq_no % 2 != 0 {
                 self.inner.pending_acks.lock().await.push(msg.msg_id);
             }
-            self.route_body(constructor, body, &mut budget, updates)
-                .await;
+            if !self.route_body(constructor, body, &mut budget, sink).await {
+                return false;
+            }
         }
+        true
     }
 
     /// Routes one accepted, inflated body: replies resolve their
@@ -671,8 +786,8 @@ impl Session {
         constructor: u32,
         body: Vec<u8>,
         budget: &mut u64,
-        updates: &mpsc::Sender<Vec<u8>>,
-    ) {
+        sink: &mut UpdatesSink,
+    ) -> bool {
         match constructor {
             0xf35c_6d01 => {
                 // rpc_result
@@ -749,26 +864,18 @@ impl Session {
                 // msgs_ack: no waiter
             }
             _ => {
-                // Backpressure (issue #26 item 9): wait for channel
-                // room instead of dropping, but end the wait on
-                // stop, and treat a gone receiver as a dead
-                // session rather than queueing into the void.
-                let notified = self.inner.stop_notify.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if self.is_stopped() {
-                    return;
-                }
-                tokio::select! {
-                    result = updates.send(body) => {
-                        if result.is_err() {
-                            self.stop().await;
-                        }
-                    }
-                    () = &mut notified => {}
+                // Bounded queueing (issue #26 item 9): never wait
+                // for channel room here, so replies in later
+                // packets or later in this container still route.
+                // Overflow past the declared bound, or a gone
+                // receiver, ends the session loudly.
+                if self.is_stopped() || !sink.push(body) {
+                    self.stop().await;
+                    return false;
                 }
             }
         }
+        true
     }
 
     async fn resolve(&self, msg_id: i64, result: Result<Vec<u8>, SessionError>) {
@@ -1259,6 +1366,7 @@ mod tests {
         let (session, release, server) = held_session().await;
         let receiver = register_waiter(&session, 4242).await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let body = gzip_packed_body(&rpc_result_body(4242, &[9, 9, 9, 9]));
         session
             .handle_message(
@@ -1267,7 +1375,7 @@ mod tests {
                     seq_no: 1,
                     body: RawObject(body),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let result = tokio::time::timeout(Duration::from_secs(2), receiver)
@@ -1288,6 +1396,7 @@ mod tests {
         // gzip_packed container must reach handle_message routing.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
 
         let receiver = register_waiter(&session, 777).await;
         let inner = MsgContainer {
@@ -1311,7 +1420,7 @@ mod tests {
                     seq_no: 0,
                     body: RawObject(outer.to_bytes()),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let result = tokio::time::timeout(Duration::from_secs(2), receiver)
@@ -1336,7 +1445,7 @@ mod tests {
                     seq_no: 0,
                     body: RawObject(gzip_packed_body(&container.to_bytes())),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let result = tokio::time::timeout(Duration::from_secs(2), receiver)
@@ -1357,6 +1466,7 @@ mod tests {
         // ignoring it leaves the session sending with a stale salt.
         let (session, release, server) = held_session().await;
         let (updates_tx, _updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let mut body = Vec::new();
         body.extend_from_slice(&0x9ec2_0908u32.to_le_bytes());
         body.extend_from_slice(&111i64.to_le_bytes());
@@ -1369,7 +1479,7 @@ mod tests {
                     seq_no: 1,
                     body: RawObject(body),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         assert_eq!(
@@ -1423,6 +1533,7 @@ mod tests {
         // expand to the full cap and the sum had no bound.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let mut inner = vec![0u8; 10 * 1024 * 1024];
         inner[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let child = |msg_id| Message {
@@ -1440,7 +1551,7 @@ mod tests {
                     seq_no: 0,
                     body: RawObject(container.to_bytes()),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let mut delivered = Vec::new();
@@ -1466,6 +1577,7 @@ mod tests {
         // accepted window must not deliver at all.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let message = |msg_id| Message {
@@ -1474,11 +1586,11 @@ mod tests {
             body: RawObject(body.clone()),
         };
         let repeated = server_msg_id(600);
-        session.handle_message(message(repeated), &updates_tx).await;
-        session.handle_message(message(repeated), &updates_tx).await;
+        session.handle_message(message(repeated), &mut sink).await;
+        session.handle_message(message(repeated), &mut sink).await;
         #[allow(clippy::cast_possible_truncation)]
         let stale = ((now_seconds() as i64 - 3600) << 32) | 1;
-        session.handle_message(message(stale), &updates_tx).await;
+        session.handle_message(message(stale), &mut sink).await;
         let mut delivered = Vec::new();
         while let Ok(body) = updates_rx.try_recv() {
             delivered.push(body);
@@ -1495,6 +1607,7 @@ mod tests {
         // that was already routed.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x2222_2222u32.to_le_bytes());
         let child = server_msg_id(701);
@@ -1512,8 +1625,8 @@ mod tests {
                 .to_bytes(),
             ),
         };
-        session.handle_message(wrap(700), &updates_tx).await;
-        session.handle_message(wrap(702), &updates_tx).await;
+        session.handle_message(wrap(700), &mut sink).await;
+        session.handle_message(wrap(702), &mut sink).await;
         let mut delivered = Vec::new();
         while let Ok(body) = updates_rx.try_recv() {
             delivered.push(body);
@@ -1525,13 +1638,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_updates_channel_backpressures_without_loss_or_reorder() {
+    async fn full_updates_channel_spills_without_loss_or_reorder() {
         // Issue #26 item 9 declared full behavior: a full channel
-        // makes routing wait (backpressure) instead of dropping or
-        // reordering, and the queued update is delivered once the
-        // consumer drains, in wire order, exactly once.
+        // spills into the bounded queue instead of dropping,
+        // reordering, or blocking routing, and the spilled update
+        // is delivered once the consumer drains, in wire order,
+        // exactly once.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let mut sink = UpdatesSink::new(updates_tx);
         let message = |n: i64, marker: u32| {
             let mut body = vec![0u8; 8];
             body[..4].copy_from_slice(&marker.to_le_bytes());
@@ -1541,27 +1656,22 @@ mod tests {
                 body: RawObject(body),
             }
         };
-        session
-            .handle_message(message(730, 0x4444_4444), &updates_tx)
-            .await;
-        let routing = {
-            let session = session.clone();
-            let updates_tx = updates_tx.clone();
-            tokio::spawn(async move {
-                session
-                    .handle_message(message(731, 0x5555_5555), &updates_tx)
-                    .await;
-            })
-        };
-        // The second update cannot enter the full channel yet.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!routing.is_finished(), "full channel must backpressure");
+        assert!(
+            session
+                .handle_message(message(730, 0x4444_4444), &mut sink)
+                .await
+        );
+        // Routing the second update returns at once even though
+        // the channel is full: it waits in the spill queue.
+        assert!(
+            session
+                .handle_message(message(731, 0x5555_5555), &mut sink)
+                .await
+        );
+        assert_eq!(sink.spill.len(), 1);
         let first = updates_rx.recv().await.unwrap();
         assert_eq!(&first[..4], &0x4444_4444u32.to_le_bytes());
-        tokio::time::timeout(Duration::from_secs(2), routing)
-            .await
-            .expect("routing resumes once the consumer drains")
-            .unwrap();
+        assert!(sink.flush());
         let second = updates_rx.recv().await.unwrap();
         assert_eq!(&second[..4], &0x5555_5555u32.to_le_bytes());
         assert!(updates_rx.try_recv().is_err(), "no duplicate delivery");
@@ -1571,11 +1681,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_cancels_a_backpressured_updates_send() {
-        // A consumer that never drains must not wedge the receive
-        // loop past Session::stop.
+    async fn spill_overflow_ends_the_session_loudly() {
+        // Past the declared spill bound the session ends and
+        // pending waiters fail at once, instead of silently
+        // dropping updates or wedging the receive loop.
         let (session, release, server) = held_session().await;
-        let (updates_tx, _updates_rx) = mpsc::channel(1);
+        let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let mut sink = UpdatesSink::with_spill_capacity(updates_tx, 1);
+        let waiter = register_waiter(&session, 9998).await;
         let message = |n: i64| {
             let mut body = vec![0u8; 8];
             body[..4].copy_from_slice(&0x6666_6666u32.to_le_bytes());
@@ -1585,21 +1698,91 @@ mod tests {
                 body: RawObject(body),
             }
         };
-        session.handle_message(message(740), &updates_tx).await;
+        assert!(session.handle_message(message(740), &mut sink).await);
+        assert!(session.handle_message(message(741), &mut sink).await);
+        assert!(
+            !session.handle_message(message(742), &mut sink).await,
+            "overflow past the spill bound ends routing"
+        );
+        assert!(session.is_stopped());
+        let failed = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("pending waiter fails at once on overflow")
+            .unwrap();
+        assert!(failed.is_err());
+        // The update already in the channel still delivers.
+        assert!(updates_rx.recv().await.is_some());
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rpc_reply_progresses_while_updates_channel_is_full() {
+        // CodeRabbit Major on PR #45: the pump can await an RPC
+        // (difference) while updates fill the bounded channel; the
+        // receive loop must still route the reply instead of
+        // blocking in updates.send until the RPC times out.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let mut sink = UpdatesSink::new(updates_tx);
+        let waiter = register_waiter(&session, 9999).await;
+        let update = |n: i64, marker: u32| {
+            let mut body = vec![0u8; 8];
+            body[..4].copy_from_slice(&marker.to_le_bytes());
+            Message {
+                msg_id: server_msg_id(n),
+                seq_no: 0,
+                body: RawObject(body),
+            }
+        };
+        // Sequential routing exactly as recv_loop does: fill the
+        // channel, route one more update, then the RPC reply.
         let routing = {
             let session = session.clone();
-            let updates_tx = updates_tx.clone();
             tokio::spawn(async move {
-                session.handle_message(message(741), &updates_tx).await;
+                assert!(
+                    session
+                        .handle_message(update(750, 0x7777_7777), &mut sink)
+                        .await
+                );
+                assert!(
+                    session
+                        .handle_message(update(751, 0x8888_8888), &mut sink)
+                        .await
+                );
+                assert!(
+                    session
+                        .handle_message(
+                            Message {
+                                msg_id: server_msg_id(752),
+                                seq_no: 0,
+                                body: RawObject(rpc_result_body(9999, &[3, 3, 3, 3])),
+                            },
+                            &mut sink,
+                        )
+                        .await
+                );
+                sink
             })
         };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!routing.is_finished(), "full channel must backpressure");
-        session.stop().await;
-        tokio::time::timeout(Duration::from_secs(2), routing)
+        let reply = tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
-            .expect("stop ends the backpressured send")
+            .expect("rpc reply must progress while updates channel is full")
+            .unwrap()
             .unwrap();
+        assert_eq!(reply, vec![3, 3, 3, 3]);
+        let mut sink = tokio::time::timeout(Duration::from_secs(2), routing)
+            .await
+            .expect("routing must not block on a full updates channel")
+            .unwrap();
+        // Both updates still deliver in wire order, exactly once.
+        let first = updates_rx.recv().await.unwrap();
+        assert_eq!(&first[..4], &0x7777_7777u32.to_le_bytes());
+        assert!(sink.flush());
+        let second = updates_rx.recv().await.unwrap();
+        assert_eq!(&second[..4], &0x8888_8888u32.to_le_bytes());
+        assert!(updates_rx.try_recv().is_err(), "no duplicate delivery");
+        session.stop().await;
         let _ = release.send(());
         server.await.unwrap();
     }
@@ -1611,6 +1794,7 @@ mod tests {
         // envelope, replay protection to the child.
         let (session, release, server) = held_session().await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x3333_3333u32.to_le_bytes());
         #[allow(clippy::cast_possible_truncation)]
@@ -1629,8 +1813,8 @@ mod tests {
                 .to_bytes(),
             ),
         };
-        session.handle_message(wrap(710), &updates_tx).await;
-        session.handle_message(wrap(711), &updates_tx).await;
+        session.handle_message(wrap(710), &mut sink).await;
+        session.handle_message(wrap(711), &mut sink).await;
         let mut delivered = Vec::new();
         while let Ok(body) = updates_rx.try_recv() {
             delivered.push(body);
@@ -1650,6 +1834,7 @@ mod tests {
         // its handler so invoke can retry with the offered salt.
         let (session, release, server) = held_session_with_offset(None).await;
         let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         #[allow(clippy::cast_possible_truncation)]
         let server_now = now_seconds() as i64 + 60;
         let at = |seconds: i64, n: i64| (seconds << 32) | (n * 4 + 1);
@@ -1669,7 +1854,7 @@ mod tests {
                         .to_bytes(),
                     ),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let resolved = waiter.await.expect("waiter resolved");
@@ -1695,10 +1880,10 @@ mod tests {
             body: RawObject(body.clone()),
         };
         session
-            .handle_message(message(at(server_now, 721)), &updates_tx)
+            .handle_message(message(at(server_now, 721)), &mut sink)
             .await;
         session
-            .handle_message(message(at(server_now + 3600, 722)), &updates_tx)
+            .handle_message(message(at(server_now + 3600, 722)), &mut sink)
             .await;
         let mut delivered = Vec::new();
         while let Ok(body) = updates_rx.try_recv() {
@@ -1718,6 +1903,7 @@ mod tests {
         // being dropped by the window it exists to repair.
         let (session, release, server) = held_session().await;
         let (updates_tx, _updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
+        let mut sink = UpdatesSink::new(updates_tx);
         #[allow(clippy::cast_possible_truncation)]
         let server_now = now_seconds() as i64 + 600;
         let waiter = register_waiter(&session, 4343).await;
@@ -1735,7 +1921,7 @@ mod tests {
                         .to_bytes(),
                     ),
                 },
-                &updates_tx,
+                &mut sink,
             )
             .await;
         let resolved = waiter.await.expect("waiter resolved");
