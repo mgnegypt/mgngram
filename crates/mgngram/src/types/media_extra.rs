@@ -288,6 +288,11 @@ pub struct Invoice {
     pub max_tip_amount: Option<i64>,
     pub suggested_tip_amounts: Option<Vec<i64>>,
     pub terms_url: Option<String>,
+    /// Subscription period in seconds for recurring invoices;
+    /// `None` when the constructor does not carry it. Kurigram
+    /// keeps it only in `raw`; exposed here so typed callers do
+    /// not have to parse the raw constructor.
+    pub subscription_period: Option<i32>,
     pub receipt_msg_id: Option<i32>,
     /// Whole raw media constructor as received.
     pub raw: Option<Box<RawMessageMedia>>,
@@ -345,7 +350,7 @@ impl Invoice {
             max_tip_amount,
             suggested_tip_amounts,
             terms_url,
-            ..
+            subscription_period,
         } = raw;
         Self {
             currency: currency.clone(),
@@ -369,6 +374,7 @@ impl Invoice {
                 .clone()
                 .filter(|amounts| !amounts.is_empty()),
             terms_url: terms_url.clone(),
+            subscription_period: *subscription_period,
             raw_invoice: Some(Box::new(raw.clone())),
             ..Self::default()
         }
@@ -1024,5 +1030,30 @@ mod tests {
         assert_eq!(page.url.as_deref(), Some("https://example.com"));
         assert!(page.prefer_large_media && page.manual && page.safe);
         assert_eq!(page.raw.as_deref(), Some(&pending));
+    }
+
+    #[test]
+    fn invoice_subscription_period_is_exposed() {
+        let raw = RawInvoice::Invoice {
+            test: false,
+            name_requested: false,
+            phone_requested: false,
+            email_requested: false,
+            shipping_address_requested: false,
+            flexible: false,
+            phone_to_provider: false,
+            email_to_provider: false,
+            recurring: true,
+            currency: "XTR".to_owned(),
+            prices: Vec::new(),
+            max_tip_amount: None,
+            suggested_tip_amounts: None,
+            terms_url: None,
+            subscription_period: Some(2_592_000),
+        };
+        let parsed = Invoice::from_raw_invoice(&raw);
+        assert_eq!(parsed.is_recurring, Some(true));
+        assert_eq!(parsed.subscription_period, Some(2_592_000));
+        assert_eq!(parsed.raw_invoice.as_deref(), Some(&raw));
     }
 }
