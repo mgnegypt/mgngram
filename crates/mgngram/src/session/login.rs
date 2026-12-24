@@ -147,8 +147,17 @@ impl Session {
         password: &str,
     ) -> Result<auth_types::Authorization, SessionError> {
         let account_password = self.invoke(&account::GetPassword {}).await?;
-        let check = compute_password_check(&account_password, password)
-            .ok_or_else(|| SessionError::Malformed("no password set".to_owned()))?;
+        // PBKDF2-HMAC-SHA512 with 100,000 iterations is CPU-bound;
+        // keep it off the async executor thread (issue #23 item 2).
+        let password = password.to_owned();
+        let check = tokio::task::spawn_blocking(move || {
+            compute_password_check(&account_password, &password)
+        })
+        .await
+        .map_err(|_| SessionError::Malformed("password check task failed".to_owned()))?
+        .ok_or_else(|| {
+            SessionError::Malformed("no password set or invalid SRP parameters".to_owned())
+        })?;
         self.invoke(&auth::CheckPassword {
             password: Box::new(check),
         })
@@ -202,11 +211,94 @@ fn compute_password_hash(salt1: &[u8], salt2: &[u8], password: &str) -> [u8; 32]
     sha256(&[salt2, &hash3, salt2].concat())
 }
 
-fn to_256(value: &BigUint) -> Vec<u8> {
+#[must_use]
+fn to_256(value: &BigUint) -> Option<Vec<u8>> {
     let bytes = value.to_bytes_be();
+    if bytes.len() > 256 {
+        return None;
+    }
     let mut out = vec![0u8; 256];
     out[256 - bytes.len()..].copy_from_slice(&bytes);
-    out
+    Some(out)
+}
+
+/// Miller-Rabin probable-prime test with the first prime bases.
+/// Server-supplied SRP parameters are untrusted, so `p` and
+/// `(p - 1) / 2` are both checked before any modular exponentiation
+/// with them (issue #23 item 2).
+#[must_use]
+fn is_probable_prime(n: &BigUint) -> bool {
+    const BASES: [u32; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    if n.bits() < 2 {
+        return false;
+    }
+    let two = BigUint::from(2u8);
+    for base in BASES {
+        let base = BigUint::from(base);
+        if *n == base {
+            return true;
+        }
+        if (n % &base).bits() == 0 {
+            return false;
+        }
+    }
+    let n_minus_one = n - BigUint::from(1u8);
+    let mut d = n_minus_one.clone();
+    let mut s = 0u32;
+    while !d.bit(0) {
+        d /= &two;
+        s += 1;
+    }
+    'bases: for base in BASES {
+        let mut x = BigUint::from(base).modpow(&d, n);
+        if x.bits() == 1 || x == n_minus_one {
+            continue;
+        }
+        for _ in 1..s {
+            x = (&x * &x) % n;
+            if x == n_minus_one {
+                continue 'bases;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+/// Validates server-supplied SRP parameters before use: `p` must be
+/// a 256-byte 2048-bit safe prime, `g` a valid `MTProto` generator
+/// (2..=7 and a quadratic residue mod `p`, so it generates the
+/// order-`(p-1)/2` subgroup), and `srp_B` must satisfy
+/// `0 < B < p`. Returns `(p, g, B padded to 256 bytes)`; the padded
+/// form is what the SRP hashes are computed over.
+#[must_use]
+fn validate_srp_params(
+    p_bytes: &[u8],
+    g: i32,
+    b_bytes: &[u8],
+) -> Option<(BigUint, BigUint, Vec<u8>)> {
+    if p_bytes.len() != 256 || p_bytes[0] & 0x80 == 0 {
+        return None;
+    }
+    if !(2..=7).contains(&g) || b_bytes.len() > 256 {
+        return None;
+    }
+    let p = BigUint::from_bytes_be(p_bytes);
+    let b_value = BigUint::from_bytes_be(b_bytes);
+    if b_value.bits() == 0 || b_value >= p {
+        return None;
+    }
+    // The safe-prime check is the expensive part; run it only after
+    // the cheap range checks above have passed.
+    let q = (&p - BigUint::from(1u8)) / BigUint::from(2u8);
+    if !is_probable_prime(&p) || !is_probable_prime(&q) {
+        return None;
+    }
+    let g_value = BigUint::from(u32::try_from(g).ok()?);
+    if g_value.modpow(&q, &p).bits() != 1 {
+        return None;
+    }
+    Some((p, g_value, to_256(&b_value)?))
 }
 
 /// Computes the SRP password check, as Kurigram's `compute_password_check`.
@@ -239,10 +331,9 @@ pub fn compute_password_check(
     let b_bytes = srp_b.as_ref()?;
     let srp_id = (*srp_id)?;
 
-    let p = BigUint::from_bytes_be(p_bytes);
-    let g_value = BigUint::from(u32::try_from(*g).ok()?);
-    let g_bytes = to_256(&g_value);
-    let b_value = BigUint::from_bytes_be(b_bytes);
+    let (p, g_value, b_padded) = validate_srp_params(p_bytes, *g, b_bytes)?;
+    let g_bytes = to_256(&g_value)?;
+    let b_value = BigUint::from_bytes_be(&b_padded);
 
     let x = BigUint::from_bytes_be(&compute_password_hash(salt1, salt2, password));
     let g_x = g_value.modpow(&x, &p);
@@ -254,8 +345,8 @@ pub fn compute_password_check(
         getrandom::fill(&mut a_bytes_raw).expect("OS random source");
         let a = BigUint::from_bytes_be(&a_bytes_raw);
         let a_public = g_value.modpow(&a, &p);
-        let a_bytes = to_256(&a_public);
-        let u = BigUint::from_bytes_be(&sha256(&[a_bytes.as_slice(), b_bytes].concat()));
+        let a_bytes = to_256(&a_public)?;
+        let u = BigUint::from_bytes_be(&sha256(&[a_bytes.as_slice(), &b_padded].concat()));
         if u > BigUint::from(0u8) {
             break (a, a_bytes, u);
         }
@@ -267,7 +358,7 @@ pub fn compute_password_check(
         (&b_value + &p - &kg_x) % &p
     };
     let s = g_b.modpow(&(&a + &u * &x), &p);
-    let k_bytes = sha256(&to_256(&s));
+    let k_bytes = sha256(&to_256(&s)?);
 
     let p_hash = sha256(p_bytes);
     let g_hash = sha256(&g_bytes);
@@ -281,7 +372,7 @@ pub fn compute_password_check(
             &sha256(salt1),
             &sha256(salt2),
             &a_bytes,
-            b_bytes,
+            &b_padded,
             &k_bytes,
         ]
         .concat(),
@@ -311,5 +402,81 @@ mod tests {
             0x5e, 0x63, 0xf7, 0x3b, 0x60, 0xa5, 0x7f, 0xce,
         ];
         assert_eq!(derived, expected);
+    }
+
+    fn password_with(p: Vec<u8>, g: i32, srp_b: Vec<u8>) -> account_types::Password {
+        account_types::Password::Password {
+            has_recovery: false,
+            has_secure_values: false,
+            has_password: true,
+            current_algo: Some(Box::new(
+                PasswordKdfAlgo::PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow {
+                    salt1: vec![1, 2, 3],
+                    salt2: vec![4, 5, 6],
+                    g,
+                    p,
+                },
+            )),
+            srp_B: Some(srp_b),
+            srp_id: Some(42),
+            hint: None,
+            email_unconfirmed_pattern: None,
+            new_algo: Box::new(PasswordKdfAlgo::PasswordKdfAlgoUnknown),
+            new_secure_algo: Box::new(
+                mgngram_tl::generated::types::SecurePasswordKdfAlgo::SecurePasswordKdfAlgoUnknown,
+            ),
+            secure_random: Vec::new(),
+            pending_reset_date: None,
+            login_email_pattern: None,
+        }
+    }
+
+    #[test]
+    fn srp_rejects_zero_or_oversized_p() {
+        // Issue #23 item 2: p == 0 panics in modpow and p longer
+        // than 256 bytes is not a 2048-bit SRP prime.
+        assert!(compute_password_check(&password_with(vec![0u8; 256], 3, vec![2]), "pw").is_none());
+        let mut long_p = vec![0xffu8; 257];
+        long_p[256] = 0xfb;
+        assert!(compute_password_check(&password_with(long_p, 3, vec![2]), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_rejects_composite_p_and_bad_g() {
+        // 256-byte odd composite (all-ones is divisible by 3, 5, ...)
+        // and generators outside the MTProto 2..=7 range, plus a
+        // non-residue g for the real DH prime, must be refused.
+        assert!(
+            compute_password_check(&password_with(vec![0xffu8; 256], 3, vec![2]), "pw").is_none()
+        );
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        assert!(compute_password_check(&password_with(prime.clone(), 1, vec![2]), "pw").is_none());
+        assert!(compute_password_check(&password_with(prime.clone(), 8, vec![2]), "pw").is_none());
+        assert!(compute_password_check(&password_with(prime, 2, vec![2]), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_rejects_out_of_range_b() {
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        assert!(compute_password_check(&password_with(prime.clone(), 3, vec![0]), "pw").is_none());
+        assert!(
+            compute_password_check(&password_with(prime.clone(), 3, prime.clone()), "pw").is_none()
+        );
+        let mut long_b = vec![0u8; 257];
+        long_b[256] = 2;
+        assert!(compute_password_check(&password_with(prime, 3, long_b), "pw").is_none());
+    }
+
+    #[test]
+    fn srp_accepts_valid_parameters() {
+        let prime = crate::crypto::prime::dh_prime_bytes();
+        let check = compute_password_check(&password_with(prime, 3, vec![2]), "pw")
+            .expect("valid SRP parameters");
+        let InputCheckPasswordSRP::InputCheckPasswordSRP { srp_id, A, M1 } = check else {
+            panic!("expected InputCheckPasswordSRP variant");
+        };
+        assert_eq!(srp_id, 42);
+        assert_eq!(A.len(), 256);
+        assert_eq!(M1.len(), 32);
     }
 }

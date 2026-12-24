@@ -358,6 +358,7 @@ pub fn channel() -> Filter {
         get_peer_type(view.chat_id) == Some(PeerType::Channel)
             && !context.supergroup_chat_ids.contains(&view.chat_id)
             && !context.forum_chat_ids.contains(&view.chat_id)
+            && !context.direct_chat_ids.contains(&view.chat_id)
     })
 }
 
@@ -687,6 +688,23 @@ mod tests {
         assert!(channel().check(&context, &event(channel_view.clone())));
         assert!(!group().check(&context, &event(channel_view)));
     }
+    #[test]
+    fn channel_filter_excludes_direct_monoforum() {
+        // Issue #26 item 11: a monoforum (direct-messages chat)
+        // falsely matched filters::channel().
+        let context = FilterContext {
+            direct_chat_ids: [-1_000_000_001_234].into_iter().collect(),
+            ..FilterContext::default()
+        };
+        let view = MessageView {
+            chat_id: -1_000_000_001_234,
+            text: "direct".to_string(),
+            ..MessageView::default()
+        };
+        assert!(direct().check(&context, &event(view.clone())));
+        assert!(!channel().check(&context, &event(view)));
+    }
+
     #[test]
     fn regex_is_a_real_engine() {
         let context = FilterContext::default();
