@@ -1235,7 +1235,7 @@ impl<S: Storage + Send + 'static> Client<S> {
         &self,
         generation: u64,
         session: Session,
-        updates_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+        updates_rx: mpsc::Receiver<Vec<u8>>,
     ) -> Result<(), ClientError> {
         // Install resources only while this operation still owns the
         // client, holding the flags lock so a concurrent stop either
@@ -2819,11 +2819,7 @@ impl<S: Storage + Send + 'static> Client<S> {
         Ok(outcome)
     }
 
-    fn spawn_updates_pump(
-        &self,
-        generation: u64,
-        mut updates_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    ) {
+    fn spawn_updates_pump(&self, generation: u64, mut updates_rx: mpsc::Receiver<Vec<u8>>) {
         let client = self.clone();
         let pump = tokio::spawn(async move {
             while let Some(body) = updates_rx.recv().await {
@@ -7423,9 +7419,10 @@ mod tests {
             }))
             .await;
         let generation = client.inner.flags.lock().await.generation;
-        let (updates_tx, updates_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (updates_tx, updates_rx) =
+            mpsc::channel::<Vec<u8>>(crate::session::session::UPDATES_CHANNEL_CAPACITY);
         client.spawn_updates_pump(generation, updates_rx);
-        updates_tx.send(short_container(101, "next")).unwrap();
+        updates_tx.send(short_container(101, "next")).await.unwrap();
         let mut issued = false;
         for _ in 0..100 {
             if !requests.lock().unwrap().is_empty() {
@@ -8387,7 +8384,8 @@ mod tests {
             flags.generation += 1;
             flags.generation
         };
-        let (updates_tx, updates_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (updates_tx, updates_rx) =
+            mpsc::channel::<Vec<u8>>(crate::session::session::UPDATES_CHANNEL_CAPACITY);
         client.spawn_updates_pump(generation, updates_rx);
         // The transport terminates before the commit: the pump
         // records it against the attempt generation instead of
