@@ -25,7 +25,13 @@ pub use auth::{
     FirebaseAuthenticationSettingsAndroid, FirebaseAuthenticationSettingsIos,
     PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
 };
-pub use bot::{BotCommand, BotCommandScope, CallbackData, CallbackQuery, MenuButton};
+pub use bot::{
+    BotCommand, BotCommandScope, BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats, BotCommandScopeChat,
+    BotCommandScopeChatAdministrators, BotCommandScopeChatMember, BotCommandScopeDefault,
+    CallbackData, CallbackQuery, MenuButton, MenuButtonCommands, MenuButtonDefault,
+    MenuButtonWebApp,
+};
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use content::{FormattedText, MessageContent, Widget};
 pub use interaction::{

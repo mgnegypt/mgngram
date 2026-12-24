@@ -612,7 +612,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `BotCommandScopeChatMember`
 - [x] `BotCommandScopeDefault`
 - [x] `CallbackGame`
-- [x] `CallbackQuery`
+- [x] `CallbackQuery` (data as `CallbackData::Text/Bytes`)
 - [ ] `ChatBoostUpdated`
 - [ ] `ChatShared`
 - [x] `CopyTextButton`
