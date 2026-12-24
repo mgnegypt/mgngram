@@ -6,10 +6,16 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `0507479` بعد دمج PR رقم 49، ودفعة types رقم 8
-  (Widget وFormattedText وMessageContent) في PR رقم 48.
-  **1962 اختبار** ناجح على CI (307 في mgngram و1652 في
-  mgngram-tl و3 wire).
+- `main` عند `2d92906` بعد دمج PR رقم 48 (دفعة types رقم 8)،
+  ودفعة types رقم 11 (أنواع payments وStars الأربعة عشر:
+  LabeledPrice وShippingAddress وOrderInfo وShippingOption
+  وSuccessfulPayment وRefundedPayment وPreCheckoutQuery
+  وShippingQuery وPurchasedPaidMedia وPaymentForm وPaymentOption
+  وPaymentResult وSavedCredentials وStarAmount، مع توسيع
+  Invoice بحقول Kurigram الكاملة) في PR مفتوح للمراجعة.
+  **1969 اختبار** ناجح محليًا (314 في mgngram و1652 في
+  mgngram-tl و3 wire) قبل CI. أنواع Input* الخاصة بالدفع
+  وbound methods معلنة لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
