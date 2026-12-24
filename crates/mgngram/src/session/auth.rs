@@ -24,8 +24,12 @@ pub struct AuthKey {
     pub key: [u8; 256],
     /// The initial server salt.
     pub server_salt: i64,
-    /// Server time minus local time, in seconds.
-    pub time_offset: f64,
+    /// Server time minus local time, in seconds, when known. A
+    /// fresh handshake measures it; a restored auth key carries
+    /// `None` until the session bootstraps it from the first
+    /// authenticated server message, so a stored session never
+    /// pretends the clocks agree.
+    pub time_offset: Option<f64>,
 }
 
 impl std::fmt::Debug for AuthKey {
@@ -342,7 +346,7 @@ async fn create_once(
     Ok(AuthKey {
         key,
         server_salt: i64::from_le_bytes(salt_bytes),
-        time_offset,
+        time_offset: Some(time_offset),
     })
 }
 
@@ -499,7 +503,7 @@ mod tests {
         let auth = AuthKey {
             key: [0xab; 256],
             server_salt: 7,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let debug = format!("{auth:?}");
         assert!(!debug.contains("171"), "{debug}");

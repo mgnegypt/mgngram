@@ -1066,9 +1066,12 @@ impl<S: Storage + Send + 'static> Client<S> {
                 key,
                 // A stored session carries no salt or time offset; the
                 // server corrects the salt through bad_server_salt
-                // recovery, exactly the path Session::invoke retries.
+                // recovery, exactly the path Session::invoke retries,
+                // and the session bootstraps the time offset from the
+                // first authenticated server message before enforcing
+                // the receive window.
                 server_salt: 0,
-                time_offset: 0.0,
+                time_offset: None,
             }
         } else {
             let auth = create_auth_key((&address, port), dc_id, self.inner.config.proxy.as_ref())
