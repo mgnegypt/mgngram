@@ -602,17 +602,17 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `TermsOfService`
 - [ ] `AreaPosition`
 - [ ] `BotAccessSettings`
-- [x] `BotCommand`
-- [x] `BotCommandScope`
-- [x] `BotCommandScopeAllChatAdministrators`
-- [x] `BotCommandScopeAllGroupChats`
-- [x] `BotCommandScopeAllPrivateChats`
-- [x] `BotCommandScopeChat`
-- [x] `BotCommandScopeChatAdministrators`
-- [x] `BotCommandScopeChatMember`
-- [x] `BotCommandScopeDefault`
+- [ ] `BotCommand`
+- [ ] `BotCommandScope`
+- [ ] `BotCommandScopeAllChatAdministrators`
+- [ ] `BotCommandScopeAllGroupChats`
+- [ ] `BotCommandScopeAllPrivateChats`
+- [ ] `BotCommandScopeChat`
+- [ ] `BotCommandScopeChatAdministrators`
+- [ ] `BotCommandScopeChatMember`
+- [ ] `BotCommandScopeDefault`
 - [x] `CallbackGame`
-- [x] `CallbackQuery` (data as `CallbackData::Text/Bytes`)
+- [ ] `CallbackQuery`
 - [ ] `ChatBoostUpdated`
 - [ ] `ChatShared`
 - [x] `CopyTextButton`
@@ -629,10 +629,10 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `LabeledPrice`
 - [x] `LoginUrl`
 - [ ] `ManagedBotUpdated`
-- [x] `MenuButton`
-- [x] `MenuButtonCommands`
-- [x] `MenuButtonDefault`
-- [x] `MenuButtonWebApp`
+- [ ] `MenuButton`
+- [ ] `MenuButtonCommands`
+- [ ] `MenuButtonDefault`
+- [ ] `MenuButtonWebApp`
 - [ ] `MessageGenerationStopped`
 - [ ] `MessageReactionCountUpdated`
 - [ ] `MessageReactionUpdated`
@@ -720,19 +720,19 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputPollMedia`
 - [ ] `InputPollOption`
 - [ ] `InputPollOptionMedia`
-- [x] `InputPrivacyRule`
-- [x] `InputPrivacyRuleAllowAll`
-- [x] `InputPrivacyRuleAllowBots`
-- [x] `InputPrivacyRuleAllowChats`
-- [x] `InputPrivacyRuleAllowCloseFriends`
-- [x] `InputPrivacyRuleAllowContacts`
-- [x] `InputPrivacyRuleAllowPremium`
-- [x] `InputPrivacyRuleAllowUsers`
-- [x] `InputPrivacyRuleDisallowAll`
-- [x] `InputPrivacyRuleDisallowBots`
-- [x] `InputPrivacyRuleDisallowChats`
-- [x] `InputPrivacyRuleDisallowContacts`
-- [x] `InputPrivacyRuleDisallowUsers`
+- [ ] `InputPrivacyRule`
+- [ ] `InputPrivacyRuleAllowAll`
+- [ ] `InputPrivacyRuleAllowBots`
+- [ ] `InputPrivacyRuleAllowChats`
+- [ ] `InputPrivacyRuleAllowCloseFriends`
+- [ ] `InputPrivacyRuleAllowContacts`
+- [ ] `InputPrivacyRuleAllowPremium`
+- [ ] `InputPrivacyRuleAllowUsers`
+- [ ] `InputPrivacyRuleDisallowAll`
+- [ ] `InputPrivacyRuleDisallowBots`
+- [ ] `InputPrivacyRuleDisallowChats`
+- [ ] `InputPrivacyRuleDisallowContacts`
+- [ ] `InputPrivacyRuleDisallowUsers`
 - [ ] `InputRichBlock`
 - [ ] `InputRichBlockListItem`
 - [ ] `InputRichBlockParagraph`

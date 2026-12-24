@@ -7,7 +7,6 @@
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
 pub mod auth;
-pub mod bot;
 pub mod chat;
 pub mod content;
 pub mod interaction;
@@ -16,7 +15,6 @@ pub mod media_extra;
 pub mod media_extra2;
 pub mod message;
 pub mod payments;
-pub mod privacy;
 pub mod service;
 pub mod story;
 pub mod user;
@@ -25,13 +23,6 @@ pub use auth::{
     ActiveSession, ActiveSessions, FirebaseAuthenticationSettings,
     FirebaseAuthenticationSettingsAndroid, FirebaseAuthenticationSettingsIos,
     PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
-};
-pub use bot::{
-    BotCommand, BotCommandScope, BotCommandScopeAllChatAdministrators,
-    BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats, BotCommandScopeChat,
-    BotCommandScopeChatAdministrators, BotCommandScopeChatMember, BotCommandScopeDefault,
-    CallbackData, CallbackQuery, MenuButton, MenuButtonCommands, MenuButtonDefault,
-    MenuButtonWebApp,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use content::{FormattedText, MessageContent, Widget};
@@ -58,13 +49,6 @@ pub use payments::{
     LabeledPrice, OrderInfo, PaymentForm, PaymentOption, PaymentResult, PreCheckoutQuery,
     PurchasedPaidMedia, RefundedPayment, SavedCredentials, ShippingAddress, ShippingOption,
     ShippingQuery, StarAmount, SuccessfulPayment,
-};
-pub use privacy::{
-    InputPrivacyRule, InputPrivacyRuleAllowAll, InputPrivacyRuleAllowBots,
-    InputPrivacyRuleAllowChats, InputPrivacyRuleAllowCloseFriends, InputPrivacyRuleAllowContacts,
-    InputPrivacyRuleAllowPremium, InputPrivacyRuleAllowUsers, InputPrivacyRuleDisallowAll,
-    InputPrivacyRuleDisallowBots, InputPrivacyRuleDisallowChats, InputPrivacyRuleDisallowContacts,
-    InputPrivacyRuleDisallowUsers,
 };
 pub use service::ServiceAction;
 pub use story::Story;
