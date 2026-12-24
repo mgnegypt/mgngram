@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// A proxy to connect through.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Proxy {
     /// SOCKS4 proxy.
     Socks4 {
@@ -55,6 +55,59 @@ pub enum Proxy {
         /// plus 16 secret bytes plus the SNI domain).
         secret: Vec<u8>,
     },
+}
+
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Passwords and MTProxy secrets never print, even in logs
+        // that format the whole proxy (issue #23).
+        match self {
+            Proxy::Socks4 {
+                hostname,
+                port,
+                username,
+            } => f
+                .debug_struct("Socks4")
+                .field("hostname", hostname)
+                .field("port", port)
+                .field("username", username)
+                .finish(),
+            Proxy::Socks5 {
+                hostname,
+                port,
+                username,
+                password,
+            } => f
+                .debug_struct("Socks5")
+                .field("hostname", hostname)
+                .field("port", port)
+                .field("username", username)
+                .field("password", &password.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Proxy::Http {
+                hostname,
+                port,
+                username,
+                password,
+            } => f
+                .debug_struct("Http")
+                .field("hostname", hostname)
+                .field("port", port)
+                .field("username", username)
+                .field("password", &password.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Proxy::MtProxy {
+                hostname,
+                port,
+                secret: _,
+            } => f
+                .debug_struct("MtProxy")
+                .field("hostname", hostname)
+                .field("port", port)
+                .field("secret", &"<redacted>")
+                .finish(),
+        }
+    }
 }
 
 impl Proxy {
@@ -166,7 +219,10 @@ async fn socks5_handshake(
     }
     match reply[1] {
         0x00 => {}
-        0x02 => {
+        // Username/password auth is only acceptable when it was
+        // offered; a proxy demanding it unprompted must not receive
+        // a configured password in plaintext (issue #23).
+        0x02 if username.is_some() => {
             let user = username.unwrap_or_default();
             let pass = password.unwrap_or_default();
             let mut auth = vec![
@@ -179,7 +235,7 @@ async fn socks5_handshake(
             stream.write_all(&auth).await?;
             let mut auth_reply = [0u8; 2];
             stream.read_exact(&mut auth_reply).await?;
-            if auth_reply[1] != 0x00 {
+            if auth_reply[0] != 0x01 || auth_reply[1] != 0x00 {
                 return Err(invalid("SOCKS5 authentication failed"));
             }
         }
@@ -235,16 +291,20 @@ async fn socks4_handshake(
     username: Option<&str>,
 ) -> io::Result<()> {
     let (host, port) = destination;
-    let ip = if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        ip
+    if username.is_some_and(|user| user.as_bytes().contains(&0)) {
+        return Err(invalid("SOCKS4 username contains a null byte"));
+    }
+    // IP destinations go as plain SOCKS4. Hostnames use SOCKS4a
+    // (0.0.0.x marker plus the domain after the user id) so the
+    // proxy resolves them; resolving locally would leak the
+    // destination to the local resolver (issue #23).
+    let (ip, domain) = if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        (ip, None)
     } else {
-        let mut resolved = tokio::net::lookup_host((host, port)).await?;
-        resolved
-            .find_map(|addr| match addr {
-                std::net::SocketAddr::V4(v4) => Some(*v4.ip()),
-                std::net::SocketAddr::V6(_) => None,
-            })
-            .ok_or_else(|| invalid("destination has no IPv4 address for SOCKS4"))?
+        if host.as_bytes().contains(&0) {
+            return Err(invalid("SOCKS4 destination contains a null byte"));
+        }
+        (std::net::Ipv4Addr::new(0, 0, 0, 1), Some(host))
     };
     let mut request = vec![0x04, 0x01];
     request.extend_from_slice(&port.to_be_bytes());
@@ -253,11 +313,15 @@ async fn socks4_handshake(
         request.extend_from_slice(user.as_bytes());
     }
     request.push(0x00);
+    if let Some(domain) = domain {
+        request.extend_from_slice(domain.as_bytes());
+        request.push(0x00);
+    }
     stream.write_all(&request).await?;
 
     let mut reply = [0u8; 8];
     stream.read_exact(&mut reply).await?;
-    if reply[1] != 0x5a {
+    if reply[0] != 0x00 || reply[1] != 0x5a {
         return Err(invalid(&format!(
             "SOCKS4 connect failed with reply code {}",
             reply[1]
@@ -273,7 +337,18 @@ async fn http_handshake(
     password: Option<&str>,
 ) -> io::Result<()> {
     let (host, port) = destination;
-    let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+    // The destination is interpolated into request headers: refuse
+    // anything that could inject extra headers, and bracket IPv6
+    // literals (issue #23).
+    if host.is_empty() || host.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(invalid("HTTP CONNECT destination host is not valid"));
+    }
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(user) = username {
         let credentials = base64(format!("{user}:{}", password.unwrap_or_default()).as_bytes());
         let _ = write!(request, "Proxy-Authorization: Basic {credentials}\r\n");
@@ -358,6 +433,184 @@ mod tests {
         .expect("stalled proxy handshake must not hang connect");
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_connect_rejects_crlf_host_and_brackets_ipv6() {
+        // CRLF in the destination host must never reach the wire.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            tokio::time::timeout(Duration::from_millis(300), socket.read(&mut buf))
+                .await
+                .map_or(0, |r| r.unwrap_or(0))
+        });
+        let proxy = Proxy::Http {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+        };
+        let result = connect_via_proxy(&proxy, ("evil.test\r\nInjected: 1", 443)).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            server.await.unwrap(),
+            0,
+            "no bytes may be sent for a CRLF host"
+        );
+
+        // IPv6 destinations are bracketed in CONNECT and Host.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 256];
+            let n = socket.read(&mut buf).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let proxy = Proxy::Http {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+        };
+        connect_via_proxy(&proxy, ("::1", 443)).await.unwrap();
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("CONNECT [::1]:443 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("Host: [::1]:443\r\n"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn socks5_never_sends_password_for_unoffered_auth_method() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut greeting = [0u8; 3];
+            socket.read_exact(&mut greeting).await.unwrap();
+            // Malicious proxy demands username/password auth that was
+            // never offered (username is None).
+            socket.write_all(&[0x05, 0x02]).await.unwrap();
+            let mut buf = [0u8; 64];
+            tokio::time::timeout(Duration::from_millis(300), socket.read(&mut buf))
+                .await
+                .map_or(0, |r| r.unwrap_or(0))
+        });
+        let proxy = Proxy::Socks5 {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: Some("s3cret".to_owned()),
+        };
+        let result = connect_via_proxy(&proxy, ("127.0.0.1", 443)).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(server.await.unwrap(), 0, "password must not be sent");
+    }
+
+    #[tokio::test]
+    async fn socks5_auth_reply_version_is_checked() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut greeting = [0u8; 4];
+            socket.read_exact(&mut greeting).await.unwrap();
+            socket.write_all(&[0x05, 0x02]).await.unwrap();
+            let mut auth = [0u8; 32];
+            let _ = socket.read(&mut auth).await.unwrap();
+            // Wrong sub-negotiation version, success status.
+            socket.write_all(&[0x05, 0x00]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let proxy = Proxy::Socks5 {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: Some("user".to_owned()),
+            password: Some("pass".to_owned()),
+        };
+        let result = connect_via_proxy(&proxy, ("127.0.0.1", 443)).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn socks4_rejects_null_username_bad_reply_and_uses_socks4a() {
+        // Null byte in the user id is refused before anything is sent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 64];
+            tokio::time::timeout(Duration::from_millis(300), socket.read(&mut buf))
+                .await
+                .map_or(0, |r| r.unwrap_or(0))
+        });
+        let proxy = Proxy::Socks4 {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: Some("a\0b".to_owned()),
+        };
+        let result = connect_via_proxy(&proxy, ("127.0.0.1", 443)).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(server.await.unwrap(), 0);
+
+        // Hostnames go to the proxy via SOCKS4a (0.0.0.1 + domain),
+        // never resolved locally; a reply with a nonzero first byte
+        // is refused.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 128];
+            let n = socket.read(&mut buf).await.unwrap();
+            socket
+                .write_all(&[0x04, 0x5a, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            buf.truncate(n);
+            buf
+        });
+        let proxy = Proxy::Socks4 {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+        };
+        let result = connect_via_proxy(&proxy, ("example.invalid", 443)).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let request = server.await.unwrap();
+        assert_eq!(&request[4..8], &[0, 0, 0, 1], "SOCKS4a marker address");
+        assert!(
+            request.ends_with(b"example.invalid\0"),
+            "domain appended for remote resolution: {request:?}"
+        );
+    }
+
+    #[test]
+    fn proxy_debug_redacts_secrets() {
+        let proxy = Proxy::Socks5 {
+            hostname: "127.0.0.1".to_owned(),
+            port: 1080,
+            username: Some("user".to_owned()),
+            password: Some("s3cret-pass".to_owned()),
+        };
+        let debug = format!("{proxy:?}");
+        assert!(!debug.contains("s3cret-pass"), "{debug}");
+        let proxy = Proxy::MtProxy {
+            hostname: "127.0.0.1".to_owned(),
+            port: 443,
+            secret: vec![0xab; 16],
+        };
+        let debug = format!("{proxy:?}");
+        assert!(!debug.contains("171"), "{debug}");
     }
 
     #[test]
