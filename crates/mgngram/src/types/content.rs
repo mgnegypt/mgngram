@@ -525,7 +525,7 @@ mod tests {
         let empty = MessageContent::from_media(&RawMessageMedia::MessageMediaEmpty);
         assert_eq!(empty.media_type, MessageMediaType::Unsupported);
         assert!(!empty.has_media());
-        let dice = RawMessageMedia::MessageMediaDice { value: 4, emoticon: "🎲".to_owned() };
+        let dice = RawMessageMedia::MessageMediaDice { value: 4, emoticon: "🎲".to_owned(), game_outcome: None };
         let content = MessageContent::from_media(&dice);
         assert_eq!(content.media_type, MessageMediaType::Dice);
         assert!(content.has_media());
