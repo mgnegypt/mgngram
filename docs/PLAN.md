@@ -247,8 +247,17 @@
   وat-most-once. اللي لسه معلن من بند 9: قناة updates نفسها لسه
   unbounded لأنها ملك session.rs وبتتحدد في دفعة الجلسة بسلوك امتلاء
   معلن ومتسق مع catch-up، مش بقناة وسيطة تخبي النمو. اللي لسه
-  مفتوح من رقم 26: باقي 11 (me_username بعد restart وChannelForbidden
-  وlinked_channel) وباقي 12 وقناة بند 9.
+  دفعة رقم 26 باقي 11 و12 (PR رقم 44، لسه ما اتدمجش):
+  me_username بيترجع بعد restart من كاش peers اللي
+  record_authorization بيكتبه للحساب نفسه، وChannelForbidden
+  الـ supergroup بيفضل supergroup في الفلاتر، وAdvance بيقفل pts وqts
+  وseq وdate بحد أقصى أحادي فما يرجعش لورا، وinvoke بيستنى FloodWait
+  لحد sleep_threshold (الافتراضي 10 ثواني) بحد 3 محاولات وبعدها الخطأ
+  المسمى، و303 DC migrate أثناء connect بينقل الجلسة ويعيد المحاولة
+  مرة، وdisconnect وstop محميين بـ generation من اتصال متزامن،
+  وconnect الجاري بيتلغي بـ stop. اللي لسه معلن: linked_channel محتاج
+  ChatFull من methods المرحلة 6 فما بيتملاش من حاويات updates، وDC
+  migration الكاملة مع طبقة methods، وقناة بند 9 في PR رقم 45.
 - حالة التدقيق عند `ba3d7cf`: دفعات 22 و23 و24 و25 اتدمجت
   (PR أرقام 27 و29 و33 ل36 و38 ل41 و43)، وبنود 25 الباقية صفر
   حسب دفعاتها، لكن Issues رقم 22 ل26 كلها لسه مفتوحة رسميا
