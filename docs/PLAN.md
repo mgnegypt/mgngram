@@ -6,18 +6,14 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `7076c01` بعد دمج PR رقم 52 (دفعة types رقم 12:
-  BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
-  subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
-  53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
-  رقم 51 (كشف `subscription_period` على Invoice) وPR رقم 50
-  (دفعة types رقم 11: أنواع payments وStars الأربعة عشر مع توسيع
-  Invoice بحقول Kurigram الكاملة)، ودفعة types رقم 14 (أنواع
-  InputCredentials وInputInvoice وInputInvoiceMessageContent
-  التسعة) في PR رقم 54 مفتوح للمراجعة وموافقة الدمج.
-  **1987 اختبار** ناجح محليًا (332 في mgngram و1652 في
-  mgngram-tl و3 wire) قبل CI. bound methods وحقل matches معلنة
-  لدفعات لاحقة.
+- `main` عند `df71a1b` بعد دمج PR رقم 51 (كشف
+  `subscription_period` على Invoice) وPR رقم 50 (دفعة types رقم 11:
+  أنواع payments وStars الأربعة عشر مع توسيع Invoice بحقول
+  Kurigram الكاملة)، ودفعة types رقم 13 (أنواع InputPrivacyRule
+  الثلاثة عشر) في PR رقم 53 مفتوح للمراجعة وموافقة الدمج.
+  **1972 اختبار** ناجح محليًا (317 في mgngram و1652 في
+  mgngram-tl و3 wire) قبل CI. أنواع Input* الخاصة بالدفع
+  وbound methods معلنة لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف

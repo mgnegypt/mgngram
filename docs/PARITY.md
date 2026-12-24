@@ -602,17 +602,17 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `TermsOfService`
 - [ ] `AreaPosition`
 - [ ] `BotAccessSettings`
-- [x] `BotCommand`
-- [x] `BotCommandScope`
-- [x] `BotCommandScopeAllChatAdministrators`
-- [x] `BotCommandScopeAllGroupChats`
-- [x] `BotCommandScopeAllPrivateChats`
-- [x] `BotCommandScopeChat`
-- [x] `BotCommandScopeChatAdministrators`
-- [x] `BotCommandScopeChatMember`
-- [x] `BotCommandScopeDefault`
+- [ ] `BotCommand`
+- [ ] `BotCommandScope`
+- [ ] `BotCommandScopeAllChatAdministrators`
+- [ ] `BotCommandScopeAllGroupChats`
+- [ ] `BotCommandScopeAllPrivateChats`
+- [ ] `BotCommandScopeChat`
+- [ ] `BotCommandScopeChatAdministrators`
+- [ ] `BotCommandScopeChatMember`
+- [ ] `BotCommandScopeDefault`
 - [x] `CallbackGame`
-- [x] `CallbackQuery` (data as `CallbackData::Text/Bytes`)
+- [ ] `CallbackQuery`
 - [ ] `ChatBoostUpdated`
 - [ ] `ChatShared`
 - [x] `CopyTextButton`
@@ -629,10 +629,10 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `LabeledPrice`
 - [x] `LoginUrl`
 - [ ] `ManagedBotUpdated`
-- [x] `MenuButton`
-- [x] `MenuButtonCommands`
-- [x] `MenuButtonDefault`
-- [x] `MenuButtonWebApp`
+- [ ] `MenuButton`
+- [ ] `MenuButtonCommands`
+- [ ] `MenuButtonDefault`
+- [ ] `MenuButtonWebApp`
 - [ ] `MessageGenerationStopped`
 - [ ] `MessageReactionCountUpdated`
 - [ ] `MessageReactionUpdated`
@@ -693,15 +693,15 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputChatPhotoAnimation`
 - [ ] `InputChecklist`
 - [ ] `InputContactMessageContent`
-- [x] `InputCredentials`
-- [x] `InputCredentialsApplePay`
-- [x] `InputCredentialsGooglePay`
-- [x] `InputCredentialsNew`
-- [x] `InputCredentialsSaved`
-- [x] `InputInvoice`
-- [x] `InputInvoiceMessage`
-- [x] `InputInvoiceMessageContent`
-- [x] `InputInvoiceName`
+- [ ] `InputCredentials`
+- [ ] `InputCredentialsApplePay`
+- [ ] `InputCredentialsGooglePay`
+- [ ] `InputCredentialsNew`
+- [ ] `InputCredentialsSaved`
+- [ ] `InputInvoice`
+- [ ] `InputInvoiceMessage`
+- [ ] `InputInvoiceMessageContent`
+- [ ] `InputInvoiceName`
 - [ ] `InputLocationMessageContent`
 - [ ] `InputMedia`
 - [ ] `InputMediaAnimation`
