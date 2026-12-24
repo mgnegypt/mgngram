@@ -23,8 +23,8 @@ pub use auth::{
     FirebaseAuthenticationSettingsAndroid, FirebaseAuthenticationSettingsIos,
     PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
 };
-pub use content::{FormattedText, MessageContent, Widget};
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use content::{FormattedText, MessageContent, Widget};
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
     EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
