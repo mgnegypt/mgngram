@@ -667,7 +667,12 @@ impl MemberCache {
 
     /// Records a legacy participant version, resetting behind a
     /// conservative floor at [`LEGACY_VERSION_CAPACITY`] chats.
-    fn note_legacy_version(&mut self, chat_id: i64, version: i32) {
+    /// Legacy versions are per-chat counters, so the floor can sit
+    /// above a quiet chat's genuine next version and its demotion
+    /// would be ignored; the reset therefore also clears every
+    /// account-admin fact (compensation), so no stale positive
+    /// survives behind the floor. Facts re-prove from fresh lists.
+    fn note_legacy_version(&mut self, dispatcher: &mut Dispatcher, chat_id: i64, version: i32) {
         if !self.last_legacy_version.contains_key(&chat_id)
             && self.last_legacy_version.len() >= LEGACY_VERSION_CAPACITY
         {
@@ -678,6 +683,7 @@ impl MemberCache {
                 .chain(self.legacy_version_floor)
                 .max();
             self.last_legacy_version.clear();
+            dispatcher.context.admin_chat_ids.clear();
         }
         let last = self.last_legacy_version.entry(chat_id).or_insert(version);
         *last = (*last).max(version);
@@ -3045,10 +3051,19 @@ fn apply_participant_member_update(
         MemberCacheScope::Mute,
         MemberCacheScope::GlobalBan,
     ];
-    let last_qts = cache
-        .last_participant_qts
-        .get(&(view.chat_id, view.user_id))
-        .copied();
+    // The capacity-reset floor counts as the last qts: a guard
+    // evicted by the reset must not let a redelivered pre-reset
+    // update flip the account-admin fact back.
+    let last_qts = match (
+        cache
+            .last_participant_qts
+            .get(&(view.chat_id, view.user_id))
+            .copied(),
+        cache.participant_qts_floor,
+    ) {
+        (Some(known), Some(floor)) => Some(known.max(floor)),
+        (known, floor) => known.or(floor),
+    };
     let threshold = last_qts.map_or(view.qts, |last| last.max(view.qts));
     clear_member_entries(
         cache,
@@ -3199,7 +3214,7 @@ fn apply_legacy_member_update(
             admin,
         );
     }
-    cache.note_legacy_version(change.chat_id, change.version);
+    cache.note_legacy_version(dispatcher, change.chat_id, change.version);
     outcome
         .member_cache_invalidations
         .push(MemberCacheInvalidation {
@@ -3271,7 +3286,7 @@ fn apply_chat_participants_update(
         note_membership(&mut dispatcher.context.admin_chat_ids, chat_id, admin);
     }
     if let Some(version) = version {
-        cache.note_legacy_version(chat_id, version);
+        cache.note_legacy_version(dispatcher, chat_id, version);
     }
     outcome
         .member_cache_invalidations
@@ -8801,11 +8816,88 @@ mod tests {
 
         // Legacy version guards reset behind a floor the same way.
         let mut cache = MemberCache::default();
+        let mut dispatcher = Dispatcher::new();
         for chat in 1..=(LEGACY_VERSION_CAPACITY as i64) {
-            cache.note_legacy_version(-chat, 40);
+            cache.note_legacy_version(&mut dispatcher, -chat, 40);
         }
-        cache.note_legacy_version(-(LEGACY_VERSION_CAPACITY as i64 + 1), 41);
+        cache.note_legacy_version(&mut dispatcher, -(LEGACY_VERSION_CAPACITY as i64 + 1), 41);
         assert!(cache.last_legacy_version.len() <= LEGACY_VERSION_CAPACITY);
         assert_eq!(cache.legacy_version(-1), Some(40));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn legacy_reset_clears_admin_facts_so_low_version_demotion_is_not_stale() {
+        // Legacy versions are per-chat counters: a reset floor raised
+        // by other chats must not leave a stale admin positive behind
+        // when a genuine demotion arrives at a low version.
+        use mgngram_tl::generated::types::Update as TlUpdate;
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.context.me_id = Some(42);
+        dispatcher.context.admin_chat_ids.insert(-77);
+        let mut cache = MemberCache::default();
+        cache.note_legacy_version(&mut dispatcher, -77, 3);
+        for chat in 1..(LEGACY_VERSION_CAPACITY as i64) {
+            cache.note_legacy_version(&mut dispatcher, -1000 - chat, 40);
+        }
+        // One more distinct chat triggers the capacity reset.
+        cache.note_legacy_version(&mut dispatcher, -9999, 41);
+        let mut outcome = UpdatesOutcome::default();
+        apply_legacy_member_update(
+            &mut dispatcher,
+            &mut cache,
+            &TlUpdate::UpdateChatParticipantAdmin {
+                chat_id: 77,
+                user_id: 42,
+                is_admin: false,
+                version: 4,
+            },
+            &mut outcome,
+        );
+        assert!(!dispatcher.context.admin_chat_ids.contains(&-77));
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn participant_floor_blocks_stale_redelivery_after_reset() {
+        // After a participant-qts reset, a redelivered pre-reset
+        // update must not flip a refreshed admin fact: the floor
+        // counts as the last qts even when the guard was evicted.
+        use mgngram_tl::generated::types::{ChatParticipant, Update as TlUpdate};
+        let mut dispatcher = Dispatcher::new();
+        dispatcher.context.me_id = Some(42);
+        let mut cache = MemberCache::default();
+        for user in 1..=(PARTICIPANT_QTS_CAPACITY as i64) {
+            cache.note_participant_qts(-100, user, 500);
+        }
+        cache.note_participant_qts(-100, PARTICIPANT_QTS_CAPACITY as i64 + 1, 501);
+        dispatcher.context.admin_chat_ids.insert(-77);
+        let mut outcome = UpdatesOutcome::default();
+        apply_participant_member_update(
+            &mut dispatcher,
+            &mut cache,
+            &TlUpdate::UpdateChatParticipant {
+                chat_id: 77,
+                date: 1_700_000_100,
+                actor_id: 99,
+                user_id: 42,
+                prev_participant: Some(Box::new(ChatParticipant::ChatParticipantAdmin {
+                    user_id: 42,
+                    inviter_id: 99,
+                    date: 1_700_000_000,
+                    rank: None,
+                })),
+                new_participant: Some(Box::new(ChatParticipant::ChatParticipant {
+                    user_id: 42,
+                    inviter_id: 99,
+                    date: 1_700_000_000,
+                    rank: None,
+                })),
+                invite: None,
+                qts: 5,
+            },
+            &mut outcome,
+        );
+        assert!(dispatcher.context.admin_chat_ids.contains(&-77));
     }
 }
