@@ -399,14 +399,8 @@ mod tests {
         let mut guard = ReplayGuard::new();
         assert_eq!(guard.check_and_record(101), Ok(()));
         assert_eq!(guard.check_and_record(103), Ok(()));
-        assert_eq!(
-            guard.check_and_record(101),
-            Err(UnpackError::ReplayedMsgId)
-        );
-        assert_eq!(
-            guard.check_and_record(-1),
-            Err(UnpackError::NonPositiveMsgId)
-        );
+        assert_eq!(guard.check_and_record(101), Err(UnpackError::ReplayedMsgId));
+        assert_eq!(guard.check_and_record(-1), Err(UnpackError::NonPositiveMsgId));
         // The cache is bounded: after capacity newer ids, the oldest
         // is evicted and may be recorded again.
         for i in 0..REPLAY_CACHE_CAPACITY {
@@ -432,10 +426,7 @@ mod tests {
             validate_msg_id_time(at(now + 31), now),
             Err(UnpackError::MsgIdOutOfWindow)
         );
-        assert_eq!(
-            validate_msg_id_time(-1, now),
-            Err(UnpackError::NonPositiveMsgId)
-        );
+        assert_eq!(validate_msg_id_time(-1, now), Err(UnpackError::NonPositiveMsgId));
     }
 
     #[test]
