@@ -206,7 +206,23 @@ impl Session {
         ),
         SessionError,
     > {
-        let mut sender = self.inner.sender.lock().await;
+        // Wait for the sender lock and the stop signal together: an
+        // earlier write can hold the sender while blocked, and stop()
+        // returns without taking it, so waiting on the lock alone
+        // would hang this caller past the stop with no timeout (the
+        // reply timeout only starts after send_body returns).
+        // Register for the stop signal before checking the flag, so a
+        // stop landing between the check and the wait is not lost.
+        let notified = self.inner.stop_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_stopped() {
+            return Err(session_closed());
+        }
+        let mut sender = tokio::select! {
+            sender = self.inner.sender.lock() => sender,
+            () = &mut notified => return Err(session_closed()),
+        };
         if self.is_stopped() {
             return Err(session_closed());
         }
@@ -428,8 +444,16 @@ impl Session {
             }
             self.flush_acks().await;
         }
-        // Fail every waiter so invokes do not hang on a dead session.
+        // The session is dead however the loop ended (stop, transport
+        // close, or a transport error code): mark it stopped and wake
+        // any send_body waiting on the sender lock before failing the
+        // waiters, so a later send is rejected as session closed
+        // instead of registering a waiter nothing will ever fail.
         // Dropping `updates` here closes the channel for the pump.
+        self.inner
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.inner.stop_notify.notify_waiters();
         self.fail_pending().await;
     }
 
