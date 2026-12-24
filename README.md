@@ -21,6 +21,17 @@ Kurigram هي هي، إعادة كتابة من الصفر بلغة Rust، بك�
 22 ل26 يخلص. دفعات التدقيق اتدمجت لحد PR رقم 43، وباقي رقم 26 شغال في
 PR رقم 44 و45، والـIssues الخمسة لسه مفتوحة رسميا لحد التحقق والإغلاق.
 
+دفعة باقي رقم 26 بنود 11 و12 في PR رقم 44 (لسه ما اتدمجش):
+`me_username` بيترجع بعد restart من كاش peers ففلاتر
+`/cmd@BotUsername` تشتغل، و`ChannelForbidden` الـsupergroup بيفضل
+supergroup في الفلاتر، وcursors الـdifference ما بترجعش لورا،
+و`invoke` بيستنى FloodWait لحد `sleep_threshold` (الافتراضي 10
+ثواني) بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة
+ويعيد المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن
+وconnect الجاري بيتلغي بـstop. الاختبارات على فرع الـPR وصلت 1947.
+اللي لسه معلن: `linked_channel` محتاج ChatFull من methods المرحلة
+6، وقناة updates المحدودة في PR رقم 45.
+
 عند `main` رقم `ba3d7cf` (2026-12-24): CI run رقم 51574814641 أخضر على
 ubuntu-26.04 وAnnotations صفر و**1944 اختبار** ناجح. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
