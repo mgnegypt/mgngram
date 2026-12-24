@@ -4,6 +4,8 @@
 // is indistinguishable from a current Chrome ClientHello.
 
 use num_bigint::BigUint;
+
+use super::mtproto::constant_time_eq;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
@@ -340,7 +342,10 @@ pub fn server_hello_is_authentic(response: &[u8], secret: &[u8], client_random: 
     let mut zeroed = response.to_vec();
     zeroed[RANDOM_OFFSET..end].fill(0);
     let digest = hmac_sha256(secret, &[client_random.as_slice(), &zeroed].concat());
-    digest == server_random
+    // Constant-time: the digest is a MAC over the secret, so a
+    // short-circuiting comparison would leak how many leading
+    // bytes a forged ServerHello guessed right (issue #23).
+    constant_time_eq(&digest, server_random)
 }
 
 #[cfg(test)]

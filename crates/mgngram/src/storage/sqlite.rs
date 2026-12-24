@@ -254,8 +254,38 @@ impl Storage for SqliteStorage {
         let mut conn = if self.path.as_os_str() == ":memory:" {
             Connection::open_in_memory().map_err(|error| engine(&error))?
         } else {
+            // The file holds the unencrypted auth key: create it
+            // 0o600 before SQLite ever opens it, and tighten an
+            // existing loose file before reading, so there is no
+            // window where it sits world-readable (issue #23).
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&self.path)
+                {
+                    Ok(_file) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        std::fs::set_permissions(
+                            &self.path,
+                            std::fs::Permissions::from_mode(0o600),
+                        )
+                        .map_err(|error| StorageError::Engine(error.to_string()))?;
+                    }
+                    Err(error) => {
+                        return Err(StorageError::Engine(error.to_string()));
+                    }
+                }
+            }
             Connection::open(&self.path).map_err(|error| engine(&error))?
         };
+        // Concurrent access waits instead of failing at once with
+        // SQLITE_BUSY (issue #23).
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|error| engine(&error))?;
         let tables = table_names(&conn)?;
         if tables.is_empty() {
             // Fresh file: create the whole schema atomically, so a crash
@@ -648,6 +678,37 @@ mod tests {
         assert_eq!(storage.get_update_states(None).unwrap().len(), 0);
         storage.close().unwrap();
     }
+
+    #[test]
+    fn open_waits_out_a_concurrent_writer_and_tightens_permissions() {
+        let path = temp_session_path("busy");
+        let _ = std::fs::remove_file(&path);
+        // Another connection holds an exclusive write lock briefly;
+        // open must wait (busy_timeout), not fail at once.
+        {
+            let mut seed = SqliteStorage::new(&path);
+            seed.open().unwrap();
+            seed.close().unwrap();
+        }
+        let locker = Connection::open(&path).unwrap();
+        locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            locker.execute_batch("ROLLBACK").unwrap();
+        });
+        let mut storage = SqliteStorage::new(&path);
+        storage.open().unwrap();
+        releaser.join().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        storage.close().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
     fn temp_session_path(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("mgngram-test-{}-{tag}.session", std::process::id()))
     }

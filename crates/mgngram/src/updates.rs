@@ -56,7 +56,11 @@ fn channel_of(update: &Update) -> i64 {
     // Every variant carrying a channel_id field, plus the channel message
     // variants whose channel lives in the message peer. This list is
     // exhaustive against the TL schema: a channel update missing here would
-    // silently land on the common stream.
+    // silently land on the common stream. The one deliberate exception is
+    // UpdateChannelParticipant: it carries qts, a global common-stream
+    // counter, so it rides stream 0 even though it names a channel;
+    // getChannelDifference never advances qts and the held update would
+    // be dropped after the difference rounds.
     match update {
         Update::UpdateNewChannelMessage { message, .. }
         | Update::UpdateEditChannelMessage { message, .. } => message_channel(message),
@@ -74,7 +78,6 @@ fn channel_of(update: &Update) -> i64 {
         | Update::UpdateReadChannelDiscussionOutbox { channel_id, .. }
         | Update::UpdateChannelUserTyping { channel_id, .. }
         | Update::UpdatePinnedChannelMessages { channel_id, .. }
-        | Update::UpdateChannelParticipant { channel_id, .. }
         | Update::UpdateChannelViewForumAsMessages { channel_id, .. }
         | Update::UpdateReadMonoForumInbox { channel_id, .. }
         | Update::UpdateReadMonoForumOutbox { channel_id, .. }
@@ -489,14 +492,14 @@ impl StreamState {
         if let Some(qts) = update.qts {
             match self.state.qts {
                 Some(have) if qts <= have => return GapCheck::Duplicate,
-                Some(have) if qts > have + 1 => {
+                Some(have) if qts > have.saturating_add(1) => {
                     return GapCheck::Gap { have, got: qts };
                 }
                 _ => {}
             }
         }
         if let Some(pts) = update.pts {
-            let expected_start = pts - update.pts_count;
+            let expected_start = pts.saturating_sub(update.pts_count);
             match self.state.pts {
                 // A zero-count update ending exactly at the stored pts
                 // is contiguous, not a duplicate: it moves nothing.
@@ -539,7 +542,7 @@ impl StreamState {
         }
         match self.state.seq {
             Some(have) if seq <= have => GapCheck::Duplicate,
-            Some(have) if seq_start > have + 1 => GapCheck::Gap { have, got: seq },
+            Some(have) if seq_start > have.saturating_add(1) => GapCheck::Gap { have, got: seq },
             _ => {
                 self.state.seq = Some(seq);
                 // The container date is monotonic: a sequenced
@@ -860,5 +863,58 @@ mod tests {
             GapCheck::Gap { have: 13, got: 16 }
         );
         assert_eq!(stream.state.seq, Some(13));
+    }
+
+    #[test]
+    fn channel_participant_qts_rides_the_common_stream() {
+        // qts is a global common-stream counter, not per-channel:
+        // routing it to the channel stream made getChannelDifference
+        // chase a counter it never advances and dropped the update.
+        let participant = wrap(Update::UpdateChannelParticipant {
+            via_chatlist: false,
+            channel_id: 55,
+            date: 1_700_000_100,
+            actor_id: 99,
+            user_id: 7,
+            prev_participant: None,
+            new_participant: None,
+            invite: None,
+            qts: 9,
+        });
+        assert_eq!(participant.channel_id, 0);
+        assert_eq!(participant.qts, Some(9));
+    }
+
+    #[test]
+    fn extreme_counters_do_not_overflow() {
+        // Untrusted TL counters at the i32 edges must not panic in
+        // debug builds or wrap in release builds.
+        let mut stream = StreamState::new(UpdateState {
+            id: 0,
+            pts: Some(0),
+            qts: Some(i32::MAX),
+            ..UpdateState::default()
+        });
+        let qts_edge = IncomingUpdate {
+            update: Update::UpdateDeleteMessages {
+                messages: vec![1],
+                pts: 0,
+                pts_count: 0,
+            },
+            channel_id: 0,
+            pts: None,
+            pts_count: 0,
+            qts: Some(i32::MAX),
+        };
+        assert_eq!(stream.apply(&qts_edge), GapCheck::Duplicate);
+        let pts_edge = IncomingUpdate {
+            pts: Some(i32::MIN),
+            pts_count: 1,
+            qts: None,
+            ..qts_edge
+        };
+        assert_eq!(stream.apply(&pts_edge), GapCheck::Duplicate);
+        assert_eq!(stream.state.pts, Some(0));
+        assert_eq!(stream.state.qts, Some(i32::MAX));
     }
 }

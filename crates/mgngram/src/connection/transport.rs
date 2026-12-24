@@ -3,15 +3,32 @@
 // obfuscated variants, plus MTProxy obfuscated2 over abridged/padded framing.
 
 use std::io;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use sha2::{Digest, Sha256};
 
-use super::proxy::{Proxy, connect_via_proxy};
+use super::proxy::{CONNECT_TIMEOUT, Proxy, connect_via_proxy};
 use crate::crypto::aes::Ctr256;
 use crate::crypto::faketls;
+
+/// Largest packet accepted from the network. Telegram packets are far
+/// smaller; anything larger is a hostile or broken peer, and trusting the
+/// length header would let four crafted bytes force a multi-gigabyte
+/// allocation.
+const MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
+fn check_packet_length(length: usize) -> io::Result<()> {
+    if length > MAX_PACKET_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "packet length exceeds maximum",
+        ));
+    }
+    Ok(())
+}
 
 /// Which packet framing a transport speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +136,29 @@ impl TcpTransport {
         proxy: Option<&Proxy>,
         dc_id: i16,
     ) -> io::Result<Self> {
+        // One bound for the whole attempt: TCP connect, proxy or
+        // fake-TLS handshake, and the framing marker write. A stalled
+        // peer must not hang connect() forever (issue #25).
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            Self::connect_inner(destination, kind, proxy, dc_id),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("transport connect timed out after {CONNECT_TIMEOUT:?}"),
+            )
+        })?
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn connect_inner(
+        destination: (&str, u16),
+        kind: TransportKind,
+        proxy: Option<&Proxy>,
+        dc_id: i16,
+    ) -> io::Result<Self> {
         if let Some(Proxy::MtProxy {
             hostname,
             port,
@@ -151,7 +191,13 @@ impl TcpTransport {
             };
             let (header, encrypt, decrypt) = obfuscated2_header(Some(bare_secret), tag, dc_id);
             let fake_tls = if let Some(domain) = domain {
-                greet_fake_tls_proxy(&mut stream, &domain, bare_secret).await?;
+                greet_fake_tls_proxy_with_timeout(
+                    &mut stream,
+                    &domain,
+                    bare_secret,
+                    CONNECT_TIMEOUT,
+                )
+                .await?;
                 Some(FakeTlsSend {
                     prologue: header.to_vec(),
                     sent_change_cipher_spec: false,
@@ -275,7 +321,7 @@ impl TcpTransportSender {
     ///
     /// Panics if the operating system random source fails (padded framing).
     pub async fn send(&mut self, data: &[u8]) -> io::Result<()> {
-        let packet = frame_packet(self.kind, data, &mut self.seq_no);
+        let packet = frame_packet(self.kind, data, &mut self.seq_no)?;
         let packet = match &mut self.encrypt {
             Some(cipher) => cipher.process(&packet),
             None => packet,
@@ -357,6 +403,7 @@ impl TcpTransportReceiver {
     }
 
     async fn read_decrypted(&mut self, length: usize) -> io::Result<Option<Vec<u8>>> {
+        check_packet_length(length)?;
         let mut buffer = vec![0u8; length];
         if self.fake_tls_buffer.is_some() {
             if !self.read_from_records(&mut buffer).await? {
@@ -437,6 +484,17 @@ async fn read_exact_or_eof<S: AsyncReadExt + Unpin>(
     Ok(true)
 }
 
+async fn greet_fake_tls_proxy_with_timeout(
+    stream: &mut TcpStream,
+    domain: &str,
+    secret: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    tokio::time::timeout(timeout, greet_fake_tls_proxy(stream, domain, secret))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "fake-TLS greeting timed out"))?
+}
+
 async fn greet_fake_tls_proxy(
     stream: &mut TcpStream,
     domain: &str,
@@ -487,11 +545,29 @@ async fn greet_fake_tls_proxy(
     Ok(())
 }
 
-/// Frames one packet for `kind`. `seq_no` is only used by the full transport.
-fn frame_packet(kind: TransportKind, data: &[u8], seq_no: &mut u32) -> Vec<u8> {
-    match kind {
+fn frame_too_large(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, what.to_owned())
+}
+
+/// Frames one packet for `kind`. `seq_no` is only used by the full
+/// transport and wraps at `u32::MAX` instead of panicking in debug
+/// builds. Lengths the framing cannot represent, and abridged payloads
+/// that are not a whole number of words, are errors instead of silent
+/// truncation (issue #25).
+fn frame_packet(kind: TransportKind, data: &[u8], seq_no: &mut u32) -> io::Result<Vec<u8>> {
+    let packet = match kind {
         TransportKind::Abridged | TransportKind::AbridgedObfuscated => {
+            if !data.len().is_multiple_of(4) {
+                return Err(frame_too_large(
+                    "abridged payload is not a whole number of words",
+                ));
+            }
             let length = data.len() / 4;
+            if length > 0x00ff_ffff {
+                return Err(frame_too_large(
+                    "abridged payload exceeds the 3-byte word length",
+                ));
+            }
             let mut packet = Vec::with_capacity(data.len() + 4);
             if length <= 126 {
                 #[allow(clippy::cast_possible_truncation)]
@@ -505,6 +581,11 @@ fn frame_packet(kind: TransportKind, data: &[u8], seq_no: &mut u32) -> Vec<u8> {
             packet
         }
         TransportKind::Intermediate | TransportKind::IntermediateObfuscated => {
+            if data.len() > i32::MAX as usize {
+                return Err(frame_too_large(
+                    "intermediate payload exceeds the i32 length",
+                ));
+            }
             let mut packet = Vec::with_capacity(data.len() + 4);
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             packet.extend_from_slice(&(data.len() as i32).to_le_bytes());
@@ -512,6 +593,9 @@ fn frame_packet(kind: TransportKind, data: &[u8], seq_no: &mut u32) -> Vec<u8> {
             packet
         }
         TransportKind::IntermediatePadded => {
+            if data.len() > i32::MAX as usize - 15 {
+                return Err(frame_too_large("padded payload exceeds the i32 length"));
+            }
             let mut pad_byte = [0u8; 1];
             getrandom::fill(&mut pad_byte).expect("OS random source");
             let padding = usize::from(pad_byte[0] & 0x0f);
@@ -525,17 +609,21 @@ fn frame_packet(kind: TransportKind, data: &[u8], seq_no: &mut u32) -> Vec<u8> {
             packet
         }
         TransportKind::Full => {
+            if data.len() > u32::MAX as usize - 12 {
+                return Err(frame_too_large("full payload exceeds the u32 length"));
+            }
             let mut packet = Vec::with_capacity(data.len() + 12);
             #[allow(clippy::cast_possible_truncation)]
             packet.extend_from_slice(&((data.len() + 12) as u32).to_le_bytes());
             packet.extend_from_slice(&seq_no.to_le_bytes());
-            *seq_no += 1;
+            *seq_no = seq_no.wrapping_add(1);
             packet.extend_from_slice(data);
             let checksum = crc32(&packet);
             packet.extend_from_slice(&checksum.to_le_bytes());
             packet
         }
-    }
+    };
+    Ok(packet)
 }
 
 /// Strips random padding from a padded-intermediate packet, following
@@ -629,20 +717,27 @@ mod tests {
     }
 
     #[test]
+    fn packet_length_is_bounded_before_allocation() {
+        assert!(check_packet_length(MAX_PACKET_SIZE).is_ok());
+        assert!(check_packet_length(MAX_PACKET_SIZE + 1).is_err());
+        assert!(check_packet_length(usize::MAX).is_err());
+    }
+
+    #[test]
     fn framing_matches_kurigram_layouts() {
         let mut seq = 0;
         // Abridged: length in words.
         assert_eq!(
-            frame_packet(TransportKind::Abridged, &[1, 2, 3, 4], &mut seq),
+            frame_packet(TransportKind::Abridged, &[1, 2, 3, 4], &mut seq).unwrap(),
             vec![1, 1, 2, 3, 4]
         );
         // Intermediate: 4-byte length.
         assert_eq!(
-            frame_packet(TransportKind::Intermediate, &[1, 2, 3], &mut seq),
+            frame_packet(TransportKind::Intermediate, &[1, 2, 3], &mut seq).unwrap(),
             vec![3, 0, 0, 0, 1, 2, 3]
         );
         // Full: total length, seq_no, payload, crc32.
-        let packet = frame_packet(TransportKind::Full, &[9, 9], &mut seq);
+        let packet = frame_packet(TransportKind::Full, &[9, 9], &mut seq).unwrap();
         assert_eq!(&packet[..4], &14u32.to_le_bytes());
         assert_eq!(&packet[4..8], &0u32.to_le_bytes());
         assert_eq!(seq, 1);
@@ -652,13 +747,46 @@ mod tests {
             u32::from_le_bytes([checksum[0], checksum[1], checksum[2], checksum[3]])
         );
         // Padded: length covers payload plus 0..=15 padding bytes.
-        let packet = frame_packet(TransportKind::IntermediatePadded, &[0u8; 32], &mut seq);
+        let packet = frame_packet(TransportKind::IntermediatePadded, &[0u8; 32], &mut seq).unwrap();
         let length = usize::try_from(i32::from_le_bytes([
             packet[0], packet[1], packet[2], packet[3],
         ]))
         .unwrap();
         assert_eq!(packet.len(), length + 4);
         assert!((32..=47).contains(&length));
+    }
+
+    #[test]
+    fn frame_packet_rejects_unaligned_and_wraps_seq_no() {
+        let mut seq = u32::MAX;
+        assert!(frame_packet(TransportKind::Abridged, &[1, 2, 3], &mut seq).is_err());
+        let packet = frame_packet(TransportKind::Full, &[9], &mut seq).unwrap();
+        assert_eq!(&packet[4..8], &u32::MAX.to_le_bytes());
+        assert_eq!(seq, 0);
+    }
+
+    #[tokio::test]
+    async fn stalled_fake_tls_greeting_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            greet_fake_tls_proxy_with_timeout(
+                &mut stream,
+                "example.com",
+                &[7u8; 16],
+                std::time::Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("stalled fake-TLS greeting must not hang connect");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        server.abort();
     }
 
     #[tokio::test]
