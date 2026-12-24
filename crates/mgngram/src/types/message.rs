@@ -27,6 +27,7 @@ use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, Vid
 use crate::types::media_extra::{Contact, Dice, Game, Invoice, Location, Poll, Venue, WebPage};
 use crate::types::media_extra2::{Checklist, Giveaway, GiveawayWinners, PaidMediaInfo};
 use crate::types::service::ServiceAction;
+use crate::types::story::Story;
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
     Document as RawDocument, DocumentAttribute as RawDocumentAttribute,
@@ -95,6 +96,7 @@ pub struct Message {
     pub giveaway_winners: Option<GiveawayWinners>,
     pub paid_media: Option<PaidMediaInfo>,
     pub checklist: Option<Checklist>,
+    pub story: Option<Story>,
     pub media_group_id: Option<i64>,
     pub views: Option<i32>,
     pub forwards: Option<i32>,
@@ -182,6 +184,7 @@ impl Message {
             giveaway_winners: None,
             paid_media: None,
             checklist: None,
+            story: None,
             media_group_id: None,
             views: None,
             forwards: None,
@@ -686,6 +689,7 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
         }
         RawMessageMedia::MessageMediaStory { .. } => {
             message.media_type = Some(MessageMediaType::Story);
+            message.story = Story::from_media(media);
             true
         }
         RawMessageMedia::MessageMediaGiveaway { .. } => {

@@ -13,6 +13,7 @@ pub mod media_extra;
 pub mod media_extra2;
 pub mod message;
 pub mod service;
+pub mod story;
 pub mod user;
 
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
@@ -36,6 +37,7 @@ pub use media_extra2::{
 };
 pub use message::Message;
 pub use service::ServiceAction;
+pub use story::Story;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
 
 use crate::enums::MessageEntityType;
