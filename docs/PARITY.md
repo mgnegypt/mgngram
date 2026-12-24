@@ -806,7 +806,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ExternalReplyInfo`
 - [ ] `FactCheck`
 - [x] `File`
-- [ ] `FormattedText`
+- [x] `FormattedText`
 - [ ] `ForumTopic`
 - [ ] `ForumTopicClosed`
 - [ ] `ForumTopicCreated`
@@ -846,7 +846,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `MediaArea`
 - [ ] `Str`
 - [ ] `Message`
-- [ ] `MessageContent`
+- [x] `MessageContent`
 - [ ] `MessageEntity`
 - [x] `MessageOrigin`
 - [x] `MessageOriginChannel`
@@ -993,7 +993,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Voice`
 - [ ] `WebAppData`
 - [x] `WebPage`
-- [ ] `Widget`
+- [x] `Widget`
 - [ ] `WriteAccessAllowed`
 - [ ] `Object`
 - [ ] `Update`

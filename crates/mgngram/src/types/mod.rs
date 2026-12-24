@@ -7,6 +7,7 @@
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
 pub mod chat;
+pub mod content;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
@@ -34,6 +35,7 @@ pub use media_extra2::{
     Checklist, ChecklistTask, Giveaway, GiveawayWinners, PaidMediaInfo, PaidMediaItem,
     PaidMediaPreview,
 };
+pub use content::{FormattedText, MessageContent, Widget};
 pub use message::Message;
 pub use service::ServiceAction;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};

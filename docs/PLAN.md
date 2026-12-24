@@ -157,8 +157,12 @@
   وPaidMediaInfo وPaidMediaPreview وChecklist وChecklistTask بحقول
   صريحة مربوطة في Message، والraw محفوظ كامل، ومن غير قيم مخترعة
   (مراجع القنوات والفائزين ids صريحة لحد حل العميل). اللي لسه بره
-  ومعلن: Story لوحده في دفعة جاية، وWidget وFormattedText
-  وMessageContent، وبند Message في PARITY لسه غير معلم.
+  ومعلن: Story لوحده في دفعة جاية، وبند Message في PARITY لسه
+  غير معلم.
+- دفعة Widget وFormattedText وMessageContent (batch8): Widget بحقول
+  صريحة مربوط في Message، وFormattedText نص وكيانات roundtrip،
+  وMessageContent حاوية media_type وكابشن وraw كامل، من غير قيم
+  مخترعة. تدقيق 22 ل26 خلص واتقفل، وStory بيتحرك بالتوازي.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier.

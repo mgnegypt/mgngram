@@ -20,6 +20,7 @@ use crate::enums::{MessageMediaType, MessageServiceType};
 use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::chat::Chat;
+use crate::types::content::{FormattedText, MessageContent, Widget};
 use crate::types::interaction::{
     ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
 };
@@ -95,6 +96,8 @@ pub struct Message {
     pub giveaway_winners: Option<GiveawayWinners>,
     pub paid_media: Option<PaidMediaInfo>,
     pub checklist: Option<Checklist>,
+    pub widget: Option<Widget>,
+    pub media_content: Option<MessageContent>,
     pub media_group_id: Option<i64>,
     pub views: Option<i32>,
     pub forwards: Option<i32>,
@@ -182,6 +185,8 @@ impl Message {
             giveaway_winners: None,
             paid_media: None,
             checklist: None,
+            widget: None,
+            media_content: None,
             media_group_id: None,
             views: None,
             forwards: None,
@@ -373,6 +378,7 @@ impl Message {
                     })
                     .filter(|entities: &Vec<MessageEntity>| !entities.is_empty());
                 let caption_side = parse_media(&mut message, media.as_deref());
+                let raw_media = media.as_deref().cloned();
                 let body = (!text.is_empty()).then(|| text.clone());
                 if caption_side {
                     message.caption = body;
@@ -380,6 +386,19 @@ impl Message {
                 } else {
                     message.text = body;
                     message.entities = parsed_entities;
+                }
+                if raw_media.is_some() {
+                    let caption = message.caption.clone().map(|text| {
+                        FormattedText::new(
+                            text,
+                            message.caption_entities.clone().unwrap_or_default(),
+                        )
+                    });
+                    message.media_content = Some(MessageContent::from_media(
+                        message.media_type,
+                        caption,
+                        raw_media.as_ref(),
+                    ));
                 }
                 message
             }
@@ -445,6 +464,7 @@ impl Message {
             })
             .filter(|entities: &Vec<MessageEntity>| !entities.is_empty());
         let caption_side = parse_media(&mut message, media.as_deref());
+        let raw_media = media.as_deref().cloned();
         let body = (!text.is_empty()).then(|| text.clone());
         if caption_side {
             message.caption = body;
@@ -452,6 +472,16 @@ impl Message {
         } else {
             message.text = body;
             message.entities = parsed_entities;
+        }
+        if raw_media.is_some() {
+            let caption = message.caption.clone().map(|text| {
+                FormattedText::new(text, message.caption_entities.clone().unwrap_or_default())
+            });
+            message.media_content = Some(MessageContent::from_media(
+                message.media_type,
+                caption,
+                raw_media.as_ref(),
+            ));
         }
         message.link_preview_options =
             LinkPreviewOptions::from_media(media.as_deref(), first_url(text), None);
@@ -710,6 +740,7 @@ fn parse_media(message: &mut Message, media: Option<&RawMessageMedia>) -> bool {
         }
         RawMessageMedia::MessageMediaWidget { .. } => {
             message.media_type = Some(MessageMediaType::Widget);
+            message.widget = Widget::from_media(media);
             true
         }
     }

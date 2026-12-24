@@ -31,6 +31,9 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 ثواني) بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة
 ويعيد المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن
 وconnect الجاري بيتلغي بـstop. الاختبارات وصلت 1949 مع دفعة قناة updates.
+دفعة types رقم 8: Widget وFormattedText وMessageContent بحقول
+صريحة وraw كامل مربوطين في Message، وتدقيق Issues رقم 22 ل26
+خلص واتقفل بملخصات مكتوبة، وStory بيتحرك بالتوازي.
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
