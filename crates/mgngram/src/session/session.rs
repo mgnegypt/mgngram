@@ -783,8 +783,9 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let send_session = session.clone();
-        let send =
-            tokio::spawn(async move { send_session.send_body(vec![1, 0, 0, 0], true, true).await });
+        let send = tokio::spawn(async move {
+            send_session.send_body(vec![1, 0, 0, 0], true, true).await
+        });
         tokio::time::sleep(Duration::from_millis(50)).await;
         session.stop().await;
         let result = tokio::time::timeout(Duration::from_secs(2), send)
@@ -837,7 +838,6 @@ mod tests {
             .expect("updates channel must close on transport close");
         assert!(closed.is_none());
         assert!(session.is_stopped(), "recv_loop exit must mark the session stopped");
-
         let result = tokio::time::timeout(
             Duration::from_secs(2),
             session.send_body(vec![1, 0, 0, 0], true, true),
