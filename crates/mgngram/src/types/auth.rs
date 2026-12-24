@@ -144,7 +144,11 @@ impl ActiveSession {
             date_active: self.last_active_date.unwrap_or(0),
             ip: self.ip_address.clone().unwrap_or_default(),
             country: self.country.clone().unwrap_or_default(),
-            region: self.region.clone().unwrap_or_default(),
+            region: self
+                .region
+                .clone()
+                .or_else(|| self.location.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -353,8 +357,9 @@ pub struct FirebaseAuthenticationSettingsAndroid;
 pub struct FirebaseAuthenticationSettingsIos {
     /// Device token from Apple Push Notification service.
     pub device_token: String,
-    /// True if App Sandbox is enabled.
-    pub is_app_sandbox: bool,
+    /// True if App Sandbox is enabled; `None` when the raw
+    /// `app_sandbox` flag field is absent.
+    pub is_app_sandbox: Option<bool>,
 }
 
 /// Firebase Authentication settings, Kurigram's
@@ -377,6 +382,11 @@ pub struct PhoneNumberAuthenticationSettings {
     pub allow_sms_retriever_api: Option<bool>,
     pub firebase_authentication_settings: Option<FirebaseAuthenticationSettings>,
     pub authentication_tokens: Option<Vec<Vec<u8>>>,
+    /// Whole raw constructor as received. `codeSettings` puts
+    /// `token`/`app_sandbox` on flags.8, independent of
+    /// `allow_firebase` on flags.7, so a parsed token survives
+    /// here even when Firebase settings are absent.
+    pub raw: Option<Box<RawCodeSettings>>,
 }
 
 impl PhoneNumberAuthenticationSettings {
@@ -401,7 +411,7 @@ impl PhoneNumberAuthenticationSettings {
                 Some(device_token) => {
                     FirebaseAuthenticationSettings::Ios(FirebaseAuthenticationSettingsIos {
                         device_token: device_token.clone(),
-                        is_app_sandbox: app_sandbox.unwrap_or(false),
+                        is_app_sandbox: *app_sandbox,
                     })
                 }
                 None => {
@@ -419,6 +429,7 @@ impl PhoneNumberAuthenticationSettings {
             allow_sms_retriever_api: Some(*allow_app_hash),
             firebase_authentication_settings,
             authentication_tokens: logout_tokens.clone(),
+            raw: Some(Box::new(raw.clone())),
         }
     }
 
@@ -427,9 +438,15 @@ impl PhoneNumberAuthenticationSettings {
     pub fn to_raw(&self) -> RawCodeSettings {
         let (token, app_sandbox) = match &self.firebase_authentication_settings {
             Some(FirebaseAuthenticationSettings::Ios(ios)) => {
-                (Some(ios.device_token.clone()), Some(ios.is_app_sandbox))
+                (Some(ios.device_token.clone()), ios.is_app_sandbox)
             }
-            _ => (None, None),
+            Some(FirebaseAuthenticationSettings::Android(_)) => (None, None),
+            None => match self.raw.as_deref() {
+                Some(RawCodeSettings::CodeSettings {
+                    token, app_sandbox, ..
+                }) => (token.clone(), *app_sandbox),
+                None => (None, None),
+            },
         };
         RawCodeSettings::CodeSettings {
             allow_flashcall: self.allow_flash_call.unwrap_or(false),
@@ -548,7 +565,7 @@ mod tests {
             firebase_authentication_settings: Some(FirebaseAuthenticationSettings::Ios(
                 FirebaseAuthenticationSettingsIos {
                     device_token: "token".to_owned(),
-                    is_app_sandbox: true,
+                    is_app_sandbox: Some(true),
                 },
             )),
             authentication_tokens: Some(vec![vec![1, 2, 3]]),
@@ -579,5 +596,71 @@ mod tests {
             PhoneNumberAuthenticationSettings::from_raw(&android.to_raw()).to_raw(),
             android.to_raw()
         );
+    }
+
+    #[test]
+    fn phone_settings_parse_preserves_token_and_sandbox_without_firebase() {
+        // codeSettings token/app_sandbox sit on flags.8, independent
+        // of allow_firebase on flags.7: parsing must not drop them.
+        let raw = RawCodeSettings::CodeSettings {
+            allow_flashcall: false,
+            current_number: false,
+            allow_app_hash: false,
+            allow_missed_call: false,
+            allow_firebase: false,
+            unknown_number: false,
+            logout_tokens: None,
+            token: Some("token".to_owned()),
+            app_sandbox: Some(true),
+        };
+        let parsed = PhoneNumberAuthenticationSettings::from_raw(&raw);
+        assert_eq!(parsed.to_raw(), raw);
+
+        // A token with no app_sandbox stays absent, not Some(false).
+        let raw = RawCodeSettings::CodeSettings {
+            allow_flashcall: false,
+            current_number: false,
+            allow_app_hash: false,
+            allow_missed_call: false,
+            allow_firebase: true,
+            unknown_number: false,
+            logout_tokens: None,
+            token: Some("token".to_owned()),
+            app_sandbox: None,
+        };
+        let parsed = PhoneNumberAuthenticationSettings::from_raw(&raw);
+        assert_eq!(parsed.to_raw(), raw);
+    }
+
+    #[test]
+    fn sent_code_success_and_payment_keep_raw_only() {
+        let raw = RawSentCode::SentCodeSuccess {
+            authorization: Box::new(
+                mgngram_tl::generated::types::auth::Authorization::Authorization {
+                    setup_password_required: false,
+                    otherwise_relogin_days: None,
+                    tmp_sessions: None,
+                    future_auth_token: None,
+                    user: Box::new(mgngram_tl::generated::types::User::UserEmpty { id: 1 }),
+                },
+            ),
+        };
+        let sent = SentCode::from_raw(&raw);
+        assert_eq!(sent.code_type, None);
+        assert_eq!(sent.to_raw(), Some(raw));
+
+        let raw = RawSentCode::SentCodePaymentRequired {
+            store_product: "product".to_owned(),
+            phone_code_hash: "hash".to_owned(),
+            support_email_address: "support@example.com".to_owned(),
+            support_email_subject: "subject".to_owned(),
+            premium_days: 30,
+            currency: "USD".to_owned(),
+            amount: 100,
+        };
+        let sent = SentCode::from_raw(&raw);
+        assert_eq!(sent.code_type, None);
+        assert_eq!(sent.phone_code_hash.as_deref(), Some("hash"));
+        assert_eq!(sent.to_raw(), Some(raw));
     }
 }
