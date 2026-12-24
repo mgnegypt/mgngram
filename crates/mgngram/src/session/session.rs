@@ -745,6 +745,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_releases_send_body_waiting_on_the_sender_lock() {
+        // Issue #25 / CodeRabbit Major: a writer holding the sender
+        // (a blocked TCP write) must not make a later send_body hang
+        // past stop(); stop returns without taking the sender, and
+        // the reply timeout only starts after send_body returns.
+        let (session, release, server) = held_session().await;
+        let (release_sender, sender_released) = oneshot::channel::<()>();
+        let blocker_session = session.clone();
+        let blocker = tokio::spawn(async move {
+            let _sender = blocker_session.inner.sender.lock().await;
+            let _ = sender_released.await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let send_session = session.clone();
+        let send = tokio::spawn(async move {
+            send_session.send_body(vec![1, 0, 0, 0], true, true).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        session.stop().await;
+        let result = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .expect("stop must release send_body waiting on the sender lock")
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "send_body released by stop must fail as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        let _ = release_sender.send(());
+        blocker.await.unwrap();
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transport_close_marks_session_stopped_for_later_sends() {
+        // Issue #25 / CodeRabbit Minor: when the transport closes,
+        // recv_loop must mark the session stopped; otherwise a later
+        // send_body registers a waiter that nothing ever fails and
+        // the caller waits out the full reply timeout.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, mut updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(2), updates_rx.recv())
+            .await
+            .expect("updates channel must close on transport close");
+        assert!(closed.is_none());
+        assert!(
+            session.is_stopped(),
+            "recv_loop exit must mark the session stopped"
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.send_body(vec![1, 0, 0, 0], true, true),
+        )
+        .await
+        .expect("send_body after transport close must not hang");
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "send_body after transport close must fail as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn ping_timeout_removes_pending_entry() {
         // The held server never replies, so ping runs into its real
         // 10 second timeout; the pending entry must not survive it.
