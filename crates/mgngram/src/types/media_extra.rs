@@ -21,10 +21,12 @@ use crate::enums::PollType;
 use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::media::{Animation, Audio, Document, Photo, Video};
+use crate::types::payments::LabeledPrice;
 use mgngram_tl::generated::types::{
     Document as RawDocument, DocumentAttribute as RawDocumentAttribute, Game as RawGame,
-    GeoPoint as RawGeoPoint, MessageMedia as RawMessageMedia, Poll as RawPoll,
-    PollResults as RawPollResults, TextWithEntities as RawTextWithEntities, WebPage as RawWebPage,
+    GeoPoint as RawGeoPoint, Invoice as RawInvoice, MessageMedia as RawMessageMedia,
+    Poll as RawPoll, PollResults as RawPollResults, TextWithEntities as RawTextWithEntities,
+    WebPage as RawWebPage,
 };
 
 fn non_empty(value: &str) -> Option<String> {
@@ -266,7 +268,7 @@ impl Game {
 
 /// An invoice, Kurigram's `Invoice` as parsed from message media.
 /// Photo and extended media stay in `raw`, as in Kurigram's own TODO.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Invoice {
     pub currency: String,
     pub is_test: bool,
@@ -274,10 +276,23 @@ pub struct Invoice {
     pub description: Option<String>,
     pub total_amount: Option<i64>,
     pub start_parameter: Option<String>,
+    pub prices: Option<Vec<LabeledPrice>>,
+    pub is_name_requested: Option<bool>,
+    pub is_phone_requested: Option<bool>,
+    pub is_email_requested: Option<bool>,
     pub is_shipping_address_requested: Option<bool>,
+    pub is_flexible: Option<bool>,
+    pub is_phone_to_provider: Option<bool>,
+    pub is_email_to_provider: Option<bool>,
+    pub is_recurring: Option<bool>,
+    pub max_tip_amount: Option<i64>,
+    pub suggested_tip_amounts: Option<Vec<i64>>,
+    pub terms_url: Option<String>,
     pub receipt_msg_id: Option<i32>,
     /// Whole raw media constructor as received.
     pub raw: Option<Box<RawMessageMedia>>,
+    /// Whole raw invoice constructor as received in a payment form.
+    pub raw_invoice: Option<Box<RawInvoice>>,
 }
 
 impl Invoice {
@@ -307,7 +322,56 @@ impl Invoice {
             is_shipping_address_requested: Some(*shipping_address_requested),
             receipt_msg_id: *receipt_msg_id,
             raw: Some(Box::new(raw.clone())),
+            ..Self::default()
         })
+    }
+
+    /// Parse a raw invoice constructor, as in a payment form,
+    /// mirroring Kurigram's `Invoice._parse`.
+    #[must_use]
+    pub fn from_raw_invoice(raw: &RawInvoice) -> Self {
+        let RawInvoice::Invoice {
+            test,
+            name_requested,
+            phone_requested,
+            email_requested,
+            shipping_address_requested,
+            flexible,
+            phone_to_provider,
+            email_to_provider,
+            recurring,
+            currency,
+            prices,
+            max_tip_amount,
+            suggested_tip_amounts,
+            terms_url,
+            ..
+        } = raw;
+        Self {
+            currency: currency.clone(),
+            is_test: *test,
+            prices: (!prices.is_empty()).then(|| {
+                prices
+                    .iter()
+                    .map(|price| LabeledPrice::from_raw(price))
+                    .collect()
+            }),
+            is_name_requested: Some(*name_requested),
+            is_phone_requested: Some(*phone_requested),
+            is_email_requested: Some(*email_requested),
+            is_shipping_address_requested: Some(*shipping_address_requested),
+            is_flexible: Some(*flexible),
+            is_phone_to_provider: Some(*phone_to_provider),
+            is_email_to_provider: Some(*email_to_provider),
+            is_recurring: Some(*recurring),
+            max_tip_amount: *max_tip_amount,
+            suggested_tip_amounts: suggested_tip_amounts
+                .clone()
+                .filter(|amounts| !amounts.is_empty()),
+            terms_url: terms_url.clone(),
+            raw_invoice: Some(Box::new(raw.clone())),
+            ..Self::default()
+        }
     }
 }
 

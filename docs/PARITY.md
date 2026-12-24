@@ -626,7 +626,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `KeyboardButtonRequestChat`
 - [x] `KeyboardButtonRequestManagedBot`
 - [x] `KeyboardButtonRequestUsers`
-- [ ] `LabeledPrice`
+- [x] `LabeledPrice`
 - [x] `LoginUrl`
 - [ ] `ManagedBotUpdated`
 - [ ] `MenuButton`
@@ -636,17 +636,17 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `MessageGenerationStopped`
 - [ ] `MessageReactionCountUpdated`
 - [ ] `MessageReactionUpdated`
-- [ ] `OrderInfo`
-- [ ] `PreCheckoutQuery`
-- [ ] `PurchasedPaidMedia`
+- [x] `OrderInfo`
+- [x] `PreCheckoutQuery`
+- [x] `PurchasedPaidMedia`
 - [x] `ReplyKeyboardMarkup`
 - [x] `ReplyKeyboardRemove`
 - [ ] `RichMessageButton`
 - [ ] `SentGuestMessage`
 - [ ] `SentWebAppMessage`
-- [ ] `ShippingAddress`
-- [ ] `ShippingOption`
-- [ ] `ShippingQuery`
+- [x] `ShippingAddress`
+- [x] `ShippingOption`
+- [x] `ShippingQuery`
 - [x] `SwitchInlineQueryChosenChat`
 - [ ] `TonNft`
 - [ ] `TonNftAttribute`
@@ -873,9 +873,9 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PaidMessagesRefunded`
 - [ ] `PaidMessagesWaived`
 - [x] `PaidReactor`
-- [ ] `PaymentForm`
-- [ ] `PaymentOption`
-- [ ] `PaymentResult`
+- [x] `PaymentForm`
+- [x] `PaymentOption`
+- [x] `PaymentResult`
 - [x] `Photo`
 - [x] `Poll`
 - [x] `PollOption`
@@ -884,7 +884,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PremiumGiftCode`
 - [ ] `ProximityAlertTriggered`
 - [x] `Reaction`
-- [ ] `RefundedPayment`
+- [x] `RefundedPayment`
 - [x] `ReplyParameters`
 - [ ] `RestrictionReason`
 - [ ] `RichBlock`
@@ -945,15 +945,15 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `RichTextAnchorLink`
 - [ ] `RichTextReference`
 - [ ] `RichTextReferenceLink`
-- [ ] `SavedCredentials`
+- [x] `SavedCredentials`
 - [ ] `ScreenshotTaken`
-- [ ] `StarAmount`
+- [x] `StarAmount`
 - [x] `Sticker`
 - [ ] `StickerSet`
 - [x] `Story`
 - [ ] `StoryView`
 - [x] `StrippedThumbnail`
-- [ ] `SuccessfulPayment`
+- [x] `SuccessfulPayment`
 - [ ] `SuggestedPostApprovalFailed`
 - [ ] `SuggestedPostApproved`
 - [ ] `SuggestedPostDeclined`

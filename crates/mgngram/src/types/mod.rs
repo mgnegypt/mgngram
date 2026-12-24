@@ -14,6 +14,7 @@ pub mod media;
 pub mod media_extra;
 pub mod media_extra2;
 pub mod message;
+pub mod payments;
 pub mod service;
 pub mod story;
 pub mod user;
@@ -44,6 +45,11 @@ pub use media_extra2::{
     PaidMediaPreview,
 };
 pub use message::Message;
+pub use payments::{
+    LabeledPrice, OrderInfo, PaymentForm, PaymentOption, PaymentResult, PreCheckoutQuery,
+    PurchasedPaidMedia, RefundedPayment, SavedCredentials, ShippingAddress, ShippingOption,
+    ShippingQuery, StarAmount, SuccessfulPayment,
+};
 pub use service::ServiceAction;
 pub use story::Story;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
