@@ -10,6 +10,7 @@ pub mod auth;
 pub mod bot;
 pub mod chat;
 pub mod content;
+pub mod input_payments;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
@@ -35,6 +36,11 @@ pub use bot::{
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use content::{FormattedText, MessageContent, Widget};
+pub use input_payments::{
+    InputCredentials, InputCredentialsApplePay, InputCredentialsGooglePay, InputCredentialsNew,
+    InputCredentialsSaved, InputInvoice, InputInvoiceMessage, InputInvoiceMessageContent,
+    InputInvoiceName,
+};
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
     EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
