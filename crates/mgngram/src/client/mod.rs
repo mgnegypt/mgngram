@@ -82,6 +82,9 @@ pub struct ClientConfig {
     pub skip_updates: bool,
     /// Declared reconnection backoff schedule and attempt limit.
     pub reconnect: ReconnectPolicy,
+    /// `FloodWait` seconds at or below which invoke sleeps and retries
+    /// (Kurigram's `sleep_threshold`, default 10).
+    pub sleep_threshold: u64,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -103,6 +106,7 @@ impl std::fmt::Debug for ClientConfig {
             .field("no_updates", &self.no_updates)
             .field("skip_updates", &self.skip_updates)
             .field("reconnect", &self.reconnect)
+            .field("sleep_threshold", &self.sleep_threshold)
             .finish()
     }
 }
@@ -128,6 +132,7 @@ impl ClientConfig {
             no_updates: false,
             skip_updates: true,
             reconnect: ReconnectPolicy::default(),
+            sleep_threshold: 10,
         }
     }
 
@@ -332,6 +337,35 @@ pub struct MemberCacheInvalidation {
 /// gaps are reported as final. Declared bound: catch-up never loops
 /// forever on a server that keeps answering with holes.
 pub const MAX_DIFFERENCE_ROUNDS: usize = 3;
+
+/// Most `FloodWait` sleeps one invoke performs before returning the
+/// named RPC error. Declared bound: invoke never loops forever.
+pub const MAX_FLOOD_WAIT_RETRIES: u32 = 3;
+
+/// Parses `FLOOD_WAIT_<seconds>` (and the premium variant) from an RPC
+/// error message; anything else is not a flood wait.
+fn clamp_cursor(have: Option<i32>, got: Option<i32>) -> Option<i32> {
+    match (have, got) {
+        (Some(have), Some(got)) => Some(have.max(got)),
+        (have, got) => got.or(have),
+    }
+}
+
+fn flood_wait_seconds(message: &str) -> Option<u64> {
+    message
+        .strip_prefix("FLOOD_WAIT_")
+        .or_else(|| message.strip_prefix("FLOOD_PREMIUM_WAIT_"))?
+        .parse()
+        .ok()
+}
+
+/// Parses a `303 *_MIGRATE_<dc>` RPC error into its target DC id.
+fn migrate_dc(code: i32, message: &str) -> Option<i16> {
+    if code != 303 {
+        return None;
+    }
+    message.rsplit('_').next()?.parse().ok()
+}
 
 /// A difference the client needs to close a gap, mirroring the
 /// `updates.getDifference` / `updates.getChannelDifference` inputs.
@@ -951,10 +985,21 @@ impl<S: Storage + Send + 'static> Client<S> {
         }
         // The dispatcher filters need the account identity; it comes from
         // the stored session, never invented. The stored session carries
-        // no username, so me_username is only filled by
-        // record_authorization until a get_me slice lands.
+        // username column; it is restored from the peers cache
+        // record_authorization writes for the account itself.
         let mut dispatcher = self.inner.dispatcher.lock().await;
         dispatcher.context.me_id = data.user_id;
+        // me_username survives restart through the peers cache:
+        // record_authorization caches the account itself there, so a
+        // stored session restores it instead of breaking
+        // `/cmd@BotUsername` filters until the next authorization
+        // (issue #26 item 11). Absent cache stays absent, never guessed.
+        if let Some(user_id) = data.user_id
+            && let Ok(Some(peer)) = storage.get_peer_by_id(user_id)
+            && let Some(username) = peer.usernames.into_iter().next()
+        {
+            dispatcher.context.me_username = Some(username);
+        }
         // Restart compensation: loading a session is a restart (and
         // every reconnect attempt loads again), so cached protection
         // decisions and the account-admin fact from before it are
@@ -1001,7 +1046,35 @@ impl<S: Storage + Send + 'static> Client<S> {
             flags.generation
         };
         *self.inner.stopping.lock().await = false;
-        let result = self.connect_inner(generation, true).await;
+        // An in-flight connect is cancellable by stop_session
+        // (issue #26 item 12): the stop notification is armed before
+        // the attempt starts, so a stop during auth-key creation or
+        // initConnection ends it instead of waiting it out.
+        let stopped = self.inner.stop_notify.notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        let result = tokio::select! {
+            biased;
+            () = &mut stopped => Err(ClientError::ConnectionState(
+                "Client stopped during connect",
+            )),
+            result = self.connect_inner(generation, true) => result,
+        };
+        // DC migration (issue #26 item 12): a 303 *_MIGRATE_<dc>
+        // during connect moves the stored session to that DC with a
+        // fresh auth key and retries once, Kurigram's login path.
+        let result = match result {
+            Err(ClientError::Session(SessionError::Rpc { code, message }))
+                if migrate_dc(code, &message).is_some() =>
+            {
+                let dc = migrate_dc(code, &message).expect("checked above");
+                match self.migrate_stored_dc(dc).await {
+                    Ok(()) => self.connect_inner(generation, true).await,
+                    Err(error) => Err(error),
+                }
+            }
+            result => result,
+        };
         let transport_dead = {
             let mut flags = self.inner.flags.lock().await;
             if flags.generation != generation {
@@ -1039,6 +1112,31 @@ impl<S: Storage + Send + 'static> Client<S> {
             }
         }
         result
+    }
+
+    /// Moves the stored session to `dc` after a 303 migrate: new
+    /// address from the known DC table, auth key dropped so the retry
+    /// creates one on the target DC. Unknown DC is named, not guessed.
+    async fn migrate_stored_dc(&self, dc: i16) -> Result<(), ClientError> {
+        let address = match (self.inner.config.test_mode, dc) {
+            (false, 1) => "149.154.175.53",
+            (false, 2) => "149.154.167.51",
+            (false, 3) => "149.154.175.100",
+            (false, 4) => "149.154.167.91",
+            (false, 5) => "91.108.56.130",
+            (true, 1) => "149.154.175.10",
+            (true, 2) => "149.154.167.40",
+            (true, 3) => "149.154.175.117",
+            _ => return Err(ClientError::CorruptSession("dc_id")),
+        };
+        let mut storage = self.inner.storage.lock().await;
+        let mut data = storage.session()?;
+        data.dc_id = Some(i32::from(dc));
+        data.server_address = Some(address.to_owned());
+        data.port = Some(if self.inner.config.test_mode { 80 } else { 443 });
+        data.auth_key = None;
+        storage.set_session(&data)?;
+        Ok(())
     }
 
     async fn connect_inner(
@@ -1354,6 +1452,15 @@ impl<S: Storage + Send + 'static> Client<S> {
             data.user_id = Some(user_id);
             data.is_bot = Some(is_bot);
             storage.set_session(&data)?;
+            // Cache the account itself so load_session can restore
+            // me_username after restart (issue #26 item 11).
+            storage.update_peers(&[PeerRecord {
+                id: user_id,
+                access_hash: 0,
+                peer_type: if is_bot { "bot" } else { "user" }.to_owned(),
+                phone_number: None,
+                usernames: username.iter().map(|name| name.to_lowercase()).collect(),
+            }])?;
             storage.save()?;
         }
         {
@@ -1481,7 +1588,34 @@ impl<S: Storage + Send + 'static> Client<S> {
                 "Client has not been started yet",
             ))?
         };
-        Ok(session.invoke(query).await?)
+        // FloodWait at or below the declared sleep threshold sleeps
+        // and retries, Kurigram's invoke behaviour (issue #26 item
+        // 12); above it, or after the bounded retries, the named RPC
+        // error returns instead of sleeping unboundedly.
+        let mut retries = 0;
+        loop {
+            match session.invoke(query).await {
+                Err(SessionError::Rpc { code: 420, message })
+                    if retries < MAX_FLOOD_WAIT_RETRIES =>
+                {
+                    let Some(wait) = flood_wait_seconds(&message) else {
+                        return Err(ClientError::Session(SessionError::Rpc {
+                            code: 420,
+                            message,
+                        }));
+                    };
+                    if wait > self.inner.config.sleep_threshold {
+                        return Err(ClientError::Session(SessionError::Rpc {
+                            code: 420,
+                            message,
+                        }));
+                    }
+                    retries += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                }
+                result => return Ok(result?),
+            }
+        }
     }
 
     /// Installs the difference fetcher used to close gaps, replacing the
@@ -1803,15 +1937,14 @@ impl<S: Storage + Send + 'static> Client<S> {
                 );
                 let stream = load_stream(&mut streams, &*storage, state.id)?;
                 let before = stream.state;
+                // Confirmed cursors never regress (issue #26 item 12):
+                // every field clamps monotonically like date already did.
                 let merged = UpdateState {
                     id: state.id,
-                    pts: state.pts.or(before.pts),
-                    qts: state.qts.or(before.qts),
-                    date: match (before.date, state.date) {
-                        (Some(have), Some(date)) => Some(have.max(date)),
-                        (have, date) => date.or(have),
-                    },
-                    seq: state.seq.or(before.seq),
+                    pts: clamp_cursor(before.pts, state.pts),
+                    qts: clamp_cursor(before.qts, state.qts),
+                    date: clamp_cursor(before.date, state.date),
+                    seq: clamp_cursor(before.seq, state.seq),
                 };
                 stream.state = merged;
                 if let Err(error) = storage.set_update_states(&[merged]) {
@@ -2286,7 +2419,20 @@ impl<S: Storage + Send + 'static> Client<S> {
             }
         }
         self.stop_session().await;
-        self.inner.flags.lock().await.phase = Phase::Disconnected;
+        // A concurrent connect claiming after the stop owns the
+        // client now: this disconnect must not clobber its phase or
+        // close its storage (issue #26 item 12).
+        let generation = self.inner.flags.lock().await.generation;
+        {
+            let mut flags = self.inner.flags.lock().await;
+            if flags.generation != generation {
+                return Ok(());
+            }
+            flags.phase = Phase::Disconnected;
+        }
+        if self.inner.flags.lock().await.generation != generation {
+            return Ok(());
+        }
         self.shutdown_storage().await
     }
 
@@ -2305,8 +2451,19 @@ impl<S: Storage + Send + 'static> Client<S> {
             Ok(())
         };
         self.stop_session().await;
-        self.inner.flags.lock().await.phase = Phase::Disconnected;
-        let shutdown_result = self.shutdown_storage().await;
+        // Same concurrent-connect guard as disconnect.
+        let generation = self.inner.flags.lock().await.generation;
+        {
+            let mut flags = self.inner.flags.lock().await;
+            if flags.generation == generation {
+                flags.phase = Phase::Disconnected;
+            }
+        }
+        let shutdown_result = if self.inner.flags.lock().await.generation == generation {
+            self.shutdown_storage().await
+        } else {
+            Ok(())
+        };
         terminate_result?;
         shutdown_result
     }
@@ -3412,9 +3569,18 @@ fn chat_peer_record(dispatcher: &mut Dispatcher, chat: &Chat) -> (Option<PeerRec
             access_hash,
             ..
         } => {
-            note_admin(dispatcher, ZERO_CHANNEL_ID.saturating_sub(*id), false, true);
+            let peer_id = ZERO_CHANNEL_ID.saturating_sub(*id);
+            note_admin(dispatcher, peer_id, false, true);
+            // A forbidden supergroup is still a supergroup for
+            // filters (issue #26 item 11); a forbidden broadcast
+            // channel clears any stale supergroup fact.
+            note_membership(
+                &mut dispatcher.context.supergroup_chat_ids,
+                peer_id,
+                !*broadcast,
+            );
             Some(PeerRecord {
-                id: ZERO_CHANNEL_ID.saturating_sub(*id),
+                id: peer_id,
                 access_hash: *access_hash,
                 peer_type: if *broadcast { "channel" } else { "supergroup" }.to_owned(),
                 phone_number: None,
@@ -5382,6 +5548,63 @@ mod tests {
             client.process_updates_body(&[0xff, 0xff]).await,
             Err(ClientError::MalformedUpdates(_))
         ));
+    }
+
+    #[test]
+    fn flood_wait_and_migrate_errors_parse() {
+        assert_eq!(flood_wait_seconds("FLOOD_WAIT_10"), Some(10));
+        assert_eq!(flood_wait_seconds("FLOOD_PREMIUM_WAIT_3"), Some(3));
+        assert_eq!(flood_wait_seconds("FLOOD_WAIT_X"), None);
+        assert_eq!(flood_wait_seconds("PEER_FLOOD"), None);
+        assert_eq!(migrate_dc(303, "USER_MIGRATE_4"), Some(4));
+        assert_eq!(migrate_dc(303, "PHONE_MIGRATE_2"), Some(2));
+        assert_eq!(migrate_dc(400, "USER_MIGRATE_4"), None);
+    }
+
+    #[tokio::test]
+    async fn me_username_restores_from_peers_cache_on_load() {
+        let mut storage = authorized_storage();
+        storage
+            .update_peers(&[PeerRecord {
+                id: 42,
+                access_hash: 0,
+                peer_type: "bot".to_owned(),
+                phone_number: None,
+                usernames: vec!["some_bot".to_owned()],
+            }])
+            .unwrap();
+        let client = Client::new(config(), storage);
+        client.load_session().await.unwrap();
+        let dispatcher = client.inner.dispatcher.lock().await;
+        assert_eq!(dispatcher.context.me_username.as_deref(), Some("some_bot"));
+    }
+
+    #[tokio::test]
+    async fn channel_forbidden_supergroup_stays_supergroup() {
+        let client = Client::new(config(), authorized_storage());
+        client.load_session().await.unwrap();
+        client
+            .fetch_peers(
+                &[],
+                &[Chat::ChannelForbidden {
+                    broadcast: false,
+                    megagroup: true,
+                    monoforum: false,
+                    id: 55,
+                    access_hash: 5500,
+                    title: "Group".to_owned(),
+                    until_date: None,
+                }],
+            )
+            .await
+            .unwrap();
+        let dispatcher = client.inner.dispatcher.lock().await;
+        assert!(
+            dispatcher
+                .context
+                .supergroup_chat_ids
+                .contains(&(ZERO_CHANNEL_ID - 55))
+        );
     }
 
     #[tokio::test]
