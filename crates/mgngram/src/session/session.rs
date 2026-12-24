@@ -72,6 +72,11 @@ struct Inner {
     time_offset: Mutex<f64>,
     pending: Pending,
     pending_acks: Mutex<Vec<i64>>,
+    /// Server `msg_id`s already accepted on this session (issue
+    /// #23 item 6): a replayed packet or container child is
+    /// dropped before routing instead of resolving a waiter or
+    /// delivering an update twice.
+    replay_guard: Mutex<mtproto::ReplayGuard>,
     /// Set by [`Session::stop`]; the receive loop ends on it even
     /// while the transport stays open.
     stopped: std::sync::atomic::AtomicBool,
@@ -147,6 +152,7 @@ impl Session {
             time_offset: Mutex::new(auth.time_offset),
             pending: Arc::new(Mutex::new(HashMap::new())),
             pending_acks: Mutex::new(Vec::new()),
+            replay_guard: Mutex::new(mtproto::ReplayGuard::new()),
             stopped: std::sync::atomic::AtomicBool::new(false),
             stop_notify: Notify::new(),
         });
@@ -522,6 +528,30 @@ impl Session {
         }
     }
 
+    /// Whether a server message may be routed: its `msg_id`
+    /// timestamp must sit inside the accepted window around
+    /// server-adjusted local time and the id must not repeat on
+    /// this session (issue #23 item 6). Checked for the outer
+    /// packet and every container child alike, so a replayed
+    /// container cannot smuggle a second delivery past the
+    /// outer id check. A rejected message is dropped silently:
+    /// answering it would give a replaying peer an oracle, and
+    /// legitimate server traffic always carries fresh ids.
+    async fn accept_server_msg_id(&self, msg_id: i64) -> bool {
+        let offset = *self.inner.time_offset.lock().await;
+        #[allow(clippy::cast_possible_truncation)]
+        let server_now = (now_seconds() + offset) as i64;
+        if mtproto::validate_msg_id_time(msg_id, server_now).is_err() {
+            return false;
+        }
+        self.inner
+            .replay_guard
+            .lock()
+            .await
+            .check_and_record(msg_id)
+            .is_ok()
+    }
+
     async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
         // Iterative dispatch with a depth bound: gzip_packed bodies
         // are inflated (size-capped) before routing and MsgContainer
@@ -537,6 +567,9 @@ impl Session {
         let mut stack: Vec<(Message, usize)> = vec![(msg, 0)];
         while let Some((msg, depth)) = stack.pop() {
             if depth > MAX_DISPATCH_DEPTH {
+                continue;
+            }
+            if !self.accept_server_msg_id(msg.msg_id).await {
                 continue;
             }
             let body = inflate_if_packed_within(&msg.body.0, &mut budget);
@@ -1065,6 +1098,15 @@ mod tests {
         .to_bytes()
     }
 
+    /// A server-shaped `msg_id` (current timestamp in the high
+    /// bits, odd low bits) so dispatch tests pass the replay and
+    /// time-window checks wired into `handle_message`.
+    fn server_msg_id(n: i64) -> i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let now = now_seconds() as i64;
+        (now << 32) | (n * 4 + 1)
+    }
+
     fn rpc_result_body(req_msg_id: i64, result: &[u8]) -> Vec<u8> {
         RpcResult::RpcResult {
             req_msg_id,
@@ -1117,7 +1159,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 100,
+                    msg_id: server_msg_id(100),
                     seq_no: 1,
                     body: RawObject(body),
                 },
@@ -1146,14 +1188,14 @@ mod tests {
         let receiver = register_waiter(&session, 777).await;
         let inner = MsgContainer {
             messages: vec![Message {
-                msg_id: 200,
+                msg_id: server_msg_id(200),
                 seq_no: 1,
                 body: RawObject(rpc_result_body(777, &[1, 2, 3, 4])),
             }],
         };
         let outer = MsgContainer {
             messages: vec![Message {
-                msg_id: 201,
+                msg_id: server_msg_id(201),
                 seq_no: 0,
                 body: RawObject(inner.to_bytes()),
             }],
@@ -1161,7 +1203,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 202,
+                    msg_id: server_msg_id(202),
                     seq_no: 0,
                     body: RawObject(outer.to_bytes()),
                 },
@@ -1178,7 +1220,7 @@ mod tests {
         let receiver = register_waiter(&session, 888).await;
         let container = MsgContainer {
             messages: vec![Message {
-                msg_id: 300,
+                msg_id: server_msg_id(300),
                 seq_no: 1,
                 body: RawObject(rpc_result_body(888, &[5, 6, 7, 8])),
             }],
@@ -1186,7 +1228,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 301,
+                    msg_id: server_msg_id(301),
                     seq_no: 0,
                     body: RawObject(gzip_packed_body(&container.to_bytes())),
                 },
@@ -1219,7 +1261,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 400,
+                    msg_id: server_msg_id(400),
                     seq_no: 1,
                     body: RawObject(body),
                 },
@@ -1285,12 +1327,12 @@ mod tests {
             body: RawObject(gzip_packed_body(&inner)),
         };
         let container = MsgContainer {
-            messages: vec![child(500), child(501)],
+            messages: vec![child(server_msg_id(500)), child(server_msg_id(501))],
         };
         session
             .handle_message(
                 Message {
-                    msg_id: 502,
+                    msg_id: server_msg_id(502),
                     seq_no: 0,
                     body: RawObject(container.to_bytes()),
                 },
@@ -1308,6 +1350,73 @@ mod tests {
             total as u64 <= MAX_DECOMPRESSED_SIZE + 1024 * 1024,
             "children of one packet expanded past the shared budget: {total} bytes"
         );
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replayed_and_out_of_window_server_messages_are_dropped() {
+        // Issue #23 item 6 wiring: the same server msg_id routed
+        // twice must deliver once, and an id stamped outside the
+        // accepted window must not deliver at all.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+        let message = |msg_id| Message {
+            msg_id,
+            seq_no: 0,
+            body: RawObject(body.clone()),
+        };
+        session
+            .handle_message(message(server_msg_id(600)), &updates_tx)
+            .await;
+        session
+            .handle_message(message(server_msg_id(600)), &updates_tx)
+            .await;
+        #[allow(clippy::cast_possible_truncation)]
+        let stale = ((now_seconds() as i64 - 3600) << 32) | 1;
+        session.handle_message(message(stale), &updates_tx).await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1, "replay and stale ids must drop");
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replayed_container_child_is_dropped() {
+        // A fresh outer container id must not smuggle a child id
+        // that was already routed.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+        let wrap = |outer, inner| Message {
+            msg_id: server_msg_id(outer),
+            seq_no: 0,
+            body: RawObject(
+                MsgContainer {
+                    messages: vec![Message {
+                        msg_id: server_msg_id(inner),
+                        seq_no: 0,
+                        body: RawObject(body.clone()),
+                    }],
+                }
+                .to_bytes(),
+            ),
+        };
+        session.handle_message(wrap(700, 701), &updates_tx).await;
+        session.handle_message(wrap(702, 701), &updates_tx).await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1, "replayed child must drop");
         session.stop().await;
         let _ = release.send(());
         server.await.unwrap();
