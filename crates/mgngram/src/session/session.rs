@@ -60,6 +60,24 @@ impl From<io::Error> for SessionError {
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Vec<u8>, SessionError>>>>>;
 
+/// Capacity of the bounded updates channel between the session
+/// receive loop and the client's updates pump (issue #26 item 9).
+///
+/// Full behavior is backpressure, declared: when the channel is
+/// full the receive loop waits instead of reading the next packet,
+/// so no accepted update is dropped or reordered and nothing is
+/// confirmed to the client (state persisted, handler run) before
+/// the pump actually takes it, which keeps at-most-once and the
+/// rank-cache invalidation order intact. The wait ends on
+/// `Session::stop` or when the pump's receiver is gone, so a dead
+/// consumer cannot wedge the loop. A consumer stalled long enough
+/// for the server's ping-delay disconnect to fire ends the
+/// session, and reconnect plus difference catch-up recover from
+/// the last persisted cursor; updates already queued in the
+/// channel are still delivered to the pump before it observes
+/// the close.
+pub const UPDATES_CHANNEL_CAPACITY: usize = 1024;
+
 struct Inner {
     sender: Mutex<TcpTransportSender>,
     receiver: Mutex<TcpTransportReceiver>,
@@ -117,7 +135,7 @@ impl Session {
         address: (&str, u16),
         dc_id: i16,
         proxy: Option<&Proxy>,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), SessionError> {
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>), SessionError> {
         let auth = create_auth_key(address, dc_id, proxy).await?;
         Self::connect_with_auth_key(address, dc_id, proxy, auth).await
     }
@@ -136,11 +154,11 @@ impl Session {
         dc_id: i16,
         proxy: Option<&Proxy>,
         auth: AuthKey,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), SessionError> {
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>), SessionError> {
         let transport =
             TcpTransport::connect(address, TransportKind::Abridged, proxy, dc_id).await?;
         let (sender, receiver) = transport.split();
-        let (updates_tx, updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut session_id = [0u8; 8];
         getrandom::fill(&mut session_id).expect("OS random source");
         let inner = Arc::new(Inner {
@@ -459,7 +477,7 @@ impl Session {
         });
     }
 
-    async fn recv_loop(&self, updates: mpsc::UnboundedSender<Vec<u8>>) {
+    async fn recv_loop(&self, updates: mpsc::Sender<Vec<u8>>) {
         loop {
             let packet = {
                 // Register for the stop signal before checking the
@@ -591,7 +609,7 @@ impl Session {
             .is_ok()
     }
 
-    async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
+    async fn handle_message(&self, msg: Message, updates: &mpsc::Sender<Vec<u8>>) {
         // Iterative dispatch with a depth bound: gzip_packed bodies
         // are inflated (size-capped) before routing and MsgContainer
         // messages are unpacked recursively, so a top-level
@@ -645,7 +663,7 @@ impl Session {
         constructor: u32,
         body: Vec<u8>,
         budget: &mut u64,
-        updates: &mpsc::UnboundedSender<Vec<u8>>,
+        updates: &mpsc::Sender<Vec<u8>>,
     ) {
         match constructor {
             0xf35c_6d01 => {
@@ -723,7 +741,24 @@ impl Session {
                 // msgs_ack: no waiter
             }
             _ => {
-                let _ = updates.send(body);
+                // Backpressure (issue #26 item 9): wait for channel
+                // room instead of dropping, but end the wait on
+                // stop, and treat a gone receiver as a dead
+                // session rather than queueing into the void.
+                let notified = self.inner.stop_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.is_stopped() {
+                    return;
+                }
+                tokio::select! {
+                    result = updates.send(body) => {
+                        if result.is_err() {
+                            self.stop().await;
+                        }
+                    }
+                    () = &mut notified => {}
+                }
             }
         }
     }
@@ -1215,7 +1250,7 @@ mod tests {
         // inflated before routing, not sent to the updates channel.
         let (session, release, server) = held_session().await;
         let receiver = register_waiter(&session, 4242).await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let body = gzip_packed_body(&rpc_result_body(4242, &[9, 9, 9, 9]));
         session
             .handle_message(
@@ -1244,7 +1279,7 @@ mod tests {
         // Issue #25 item 5: nested MsgContainer messages and a
         // gzip_packed container must reach handle_message routing.
         let (session, release, server) = held_session().await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
 
         let receiver = register_waiter(&session, 777).await;
         let inner = MsgContainer {
@@ -1313,7 +1348,7 @@ mod tests {
         // Issue #25 item 5: new_session_created carries server_salt;
         // ignoring it leaves the session sending with a stale salt.
         let (session, release, server) = held_session().await;
-        let (updates_tx, _updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, _updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut body = Vec::new();
         body.extend_from_slice(&0x9ec2_0908u32.to_le_bytes());
         body.extend_from_slice(&111i64.to_le_bytes());
@@ -1379,7 +1414,7 @@ mod tests {
         // call, so every gzip_packed child of one container could
         // expand to the full cap and the sum had no bound.
         let (session, release, server) = held_session().await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut inner = vec![0u8; 10 * 1024 * 1024];
         inner[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let child = |msg_id| Message {
@@ -1422,7 +1457,7 @@ mod tests {
         // twice must deliver once, and an id stamped outside the
         // accepted window must not deliver at all.
         let (session, release, server) = held_session().await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
         let message = |msg_id| Message {
@@ -1451,7 +1486,7 @@ mod tests {
         // A fresh outer container id must not smuggle a child id
         // that was already routed.
         let (session, release, server) = held_session().await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x2222_2222u32.to_le_bytes());
         let child = server_msg_id(701);
@@ -1482,12 +1517,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn full_updates_channel_backpressures_without_loss_or_reorder() {
+        // Issue #26 item 9 declared full behavior: a full channel
+        // makes routing wait (backpressure) instead of dropping or
+        // reordering, and the queued update is delivered once the
+        // consumer drains, in wire order, exactly once.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let message = |n: i64, marker: u32| {
+            let mut body = vec![0u8; 8];
+            body[..4].copy_from_slice(&marker.to_le_bytes());
+            Message {
+                msg_id: server_msg_id(n),
+                seq_no: 0,
+                body: RawObject(body),
+            }
+        };
+        session
+            .handle_message(message(730, 0x4444_4444), &updates_tx)
+            .await;
+        let routing = {
+            let session = session.clone();
+            let updates_tx = updates_tx.clone();
+            tokio::spawn(async move {
+                session
+                    .handle_message(message(731, 0x5555_5555), &updates_tx)
+                    .await;
+            })
+        };
+        // The second update cannot enter the full channel yet.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!routing.is_finished(), "full channel must backpressure");
+        let first = updates_rx.recv().await.unwrap();
+        assert_eq!(&first[..4], &0x4444_4444u32.to_le_bytes());
+        tokio::time::timeout(Duration::from_secs(2), routing)
+            .await
+            .expect("routing resumes once the consumer drains")
+            .unwrap();
+        let second = updates_rx.recv().await.unwrap();
+        assert_eq!(&second[..4], &0x5555_5555u32.to_le_bytes());
+        assert!(updates_rx.try_recv().is_err(), "no duplicate delivery");
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_backpressured_updates_send() {
+        // A consumer that never drains must not wedge the receive
+        // loop past Session::stop.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, _updates_rx) = mpsc::channel(1);
+        let message = |n: i64| {
+            let mut body = vec![0u8; 8];
+            body[..4].copy_from_slice(&0x6666_6666u32.to_le_bytes());
+            Message {
+                msg_id: server_msg_id(n),
+                seq_no: 0,
+                body: RawObject(body),
+            }
+        };
+        session.handle_message(message(740), &updates_tx).await;
+        let routing = {
+            let session = session.clone();
+            let updates_tx = updates_tx.clone();
+            tokio::spawn(async move {
+                session.handle_message(message(741), &updates_tx).await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!routing.is_finished(), "full channel must backpressure");
+        session.stop().await;
+        tokio::time::timeout(Duration::from_secs(2), routing)
+            .await
+            .expect("stop ends the backpressured send")
+            .unwrap();
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn old_child_in_fresh_container_is_delivered_once() {
         // MTProto permits an old message resent inside a container
         // with a fresh identifier: freshness applies to the
         // envelope, replay protection to the child.
         let (session, release, server) = held_session().await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         let mut body = vec![0u8; 8];
         body[..4].copy_from_slice(&0x3333_3333u32.to_le_bytes());
         #[allow(clippy::cast_possible_truncation)]
@@ -1526,7 +1641,7 @@ mod tests {
         // future window, and bad_server_salt recovery must reach
         // its handler so invoke can retry with the offered salt.
         let (session, release, server) = held_session_with_offset(None).await;
-        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, mut updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         #[allow(clippy::cast_possible_truncation)]
         let server_now = now_seconds() as i64 + 60;
         let at = |seconds: i64, n: i64| (seconds << 32) | (n * 4 + 1);
@@ -1594,7 +1709,7 @@ mod tests {
         // is preserved and re-synchronizes the offset instead of
         // being dropped by the window it exists to repair.
         let (session, release, server) = held_session().await;
-        let (updates_tx, _updates_rx) = mpsc::unbounded_channel();
+        let (updates_tx, _updates_rx) = mpsc::channel(UPDATES_CHANNEL_CAPACITY);
         #[allow(clippy::cast_possible_truncation)]
         let server_now = now_seconds() as i64 + 600;
         let waiter = register_waiter(&session, 4343).await;
