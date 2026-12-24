@@ -14,9 +14,11 @@
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
   recover_gaps سلّم الرسالة التانية من غير إعادة تسليم الأولى.
 - المرحلة 5 شغالة: enums وأخطاء RPC والـparser وfile_id ودفعات
-  types من 1 ل6 اتدمجت (PR أرقام 13 ل17 و19 ل21). PR رقم 28
-  بتاع Story اتحدث على main الحالي بعد نهاية التدقيق وبقى جاهز
-  للمراجعة والدمج.
+  types من 1 ل6 اتدمجت (PR أرقام 13 ل17 و19 ل21)، وStory في
+  PR رقم 28 اتدمج بعد نهاية التدقيق. دفعة 9: أنواع auth/session
+  (ActiveSession وActiveSessions وSentCode وTermsOfService
+  وPhoneNumberAuthenticationSettings وإعدادات Firebase) في
+  types/auth.rs بحقول Kurigram والraw محفوظ كامل.
 - تدقيق 22 ل26: الدفعات كلها اتدمجت لحد PR رقم 45 (أرقام 27
   و29 ل45 عدا 28 بتاع Story)، بما فيها باقي بندي 11 و12 في PR رقم
   44 وقناة updates المحدودة من بند 9 في PR رقم 45. الـIssues

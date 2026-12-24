@@ -592,14 +592,14 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 
 ## Types (535)
 
-- [ ] `ActiveSession`
-- [ ] `ActiveSessions`
-- [ ] `FirebaseAuthenticationSettings`
-- [ ] `FirebaseAuthenticationSettingsAndroid`
-- [ ] `FirebaseAuthenticationSettingsIos`
-- [ ] `PhoneNumberAuthenticationSettings`
-- [ ] `SentCode`
-- [ ] `TermsOfService`
+- [x] `ActiveSession`
+- [x] `ActiveSessions`
+- [x] `FirebaseAuthenticationSettings`
+- [x] `FirebaseAuthenticationSettingsAndroid`
+- [x] `FirebaseAuthenticationSettingsIos`
+- [x] `PhoneNumberAuthenticationSettings`
+- [x] `SentCode`
+- [x] `TermsOfService`
 - [ ] `AreaPosition`
 - [ ] `BotAccessSettings`
 - [ ] `BotCommand`
