@@ -69,13 +69,21 @@ type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Vec<u8>, SessionErr
 /// confirmed to the client (state persisted, handler run) before
 /// the pump actually takes it, which keeps at-most-once and the
 /// rank-cache invalidation order intact. The wait ends on
-/// `Session::stop` or when the pump's receiver is gone, so a dead
-/// consumer cannot wedge the loop. A consumer stalled long enough
-/// for the server's ping-delay disconnect to fire ends the
-/// session, and reconnect plus difference catch-up recover from
-/// the last persisted cursor; updates already queued in the
-/// channel are still delivered to the pump before it observes
-/// the close.
+/// `Session::stop` or when the receiver is gone, so a dead
+/// consumer cannot wedge the loop. A direct `Session` consumer
+/// that keeps the receiver but stops draining does not end the
+/// session by itself: while routing waits, the receive loop does
+/// not read the transport, so a transport close (including the
+/// server's ping-delay disconnect) is not observed. Such a caller
+/// must call `stop` or drop the receiver to end the blocked
+/// session. The `Client` path differs: its ping watchdog calls
+/// `stop` after repeated ping timeouts. Recovery after that stop
+/// depends on configuration: the default `skip_updates=true`
+/// replaces the cursor with a fresh `getState` value and skips
+/// the cancelled and other undelivered updates, while
+/// `skip_updates=false` resumes difference catch-up from the
+/// last persisted cursor. Updates already queued in the channel
+/// are still delivered to the pump before it observes the close.
 pub const UPDATES_CHANNEL_CAPACITY: usize = 1024;
 
 struct Inner {
