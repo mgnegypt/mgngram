@@ -258,7 +258,22 @@ impl Session {
             &self.inner.auth_key,
             &self.inner.auth_key_id,
         );
-        if let Err(error) = sender.send(&packet).await {
+        // Race the write itself against the stop signal, not only
+        // the lock wait above: a blocked transport write must not
+        // retain the session (and its auth key) past stop() with no
+        // bound, which is how a ping write could leak the worker.
+        // Cancelling may leave a partial frame, but a stopped
+        // session is dead and never sends again.
+        let write = sender.send(&packet);
+        tokio::pin!(write);
+        let written = tokio::select! {
+            result = &mut write => result,
+            () = &mut notified => {
+                self.inner.pending.lock().await.remove(&msg_id);
+                return Err(session_closed());
+            }
+        };
+        if let Err(error) = written {
             self.inner.pending.lock().await.remove(&msg_id);
             return Err(SessionError::Io(error));
         }
@@ -515,12 +530,16 @@ impl Session {
         // same routing as a plain message instead of falling through
         // to the updates channel or being dropped.
         const MAX_DISPATCH_DEPTH: usize = 4;
+        // One decompression budget for the whole incoming packet:
+        // every inflate below charges against it, so the children
+        // of one container cannot each expand to the full cap.
+        let mut budget = MAX_DECOMPRESSED_SIZE;
         let mut stack: Vec<(Message, usize)> = vec![(msg, 0)];
         while let Some((msg, depth)) = stack.pop() {
             if depth > MAX_DISPATCH_DEPTH {
                 continue;
             }
-            let body = inflate_if_packed(&msg.body.0);
+            let body = inflate_if_packed_within(&msg.body.0, &mut budget);
             if body.len() < 4 {
                 continue;
             }
@@ -544,7 +563,7 @@ impl Session {
                     if let Ok(RpcResult::RpcResult { req_msg_id, result }) =
                         RpcResult::from_bytes(&body)
                     {
-                        let result_bytes = inflate_if_packed(&result.0);
+                        let result_bytes = inflate_if_packed_within(&result.0, &mut budget);
                         let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
                             match RpcError::from_bytes(&result_bytes) {
                                 Ok(RpcError::RpcError {
@@ -632,7 +651,12 @@ impl Session {
 /// object directly.
 const MAX_DECOMPRESSED_SIZE: u64 = 16 * 1024 * 1024;
 
-fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
+/// Inflates within a shared per-packet budget: a successful
+/// expansion charges its size against `budget`, and a body that
+/// would expand past what remains is returned still packed, so
+/// the sum of every child expansion in one packet stays bounded
+/// by the budget the packet started with.
+fn inflate_if_packed_within(body: &[u8], budget: &mut u64) -> Vec<u8> {
     use std::io::Read as _;
     if body.starts_with(&0x3072_cfa1u32.to_le_bytes())
         && let Ok(packed) = mgngram_tl::core::GzipPacked::from_bytes(body)
@@ -641,12 +665,8 @@ fn inflate_if_packed(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         // Bound decompression: a small gzip_packed body must not expand
         // without limit and exhaust memory.
-        if decoder
-            .take(MAX_DECOMPRESSED_SIZE + 1)
-            .read_to_end(&mut out)
-            .is_ok()
-            && out.len() as u64 <= MAX_DECOMPRESSED_SIZE
-        {
+        if decoder.take(*budget + 1).read_to_end(&mut out).is_ok() && out.len() as u64 <= *budget {
+            *budget -= out.len() as u64;
             return out;
         }
     }
@@ -1216,6 +1236,83 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn stop_cancels_a_blocked_send_write() {
+        // CodeRabbit on PR39: send_body observes stop while waiting
+        // for the sender lock, but not while the transport write
+        // itself is blocked, so a ping write could retain the
+        // session (and its auth key) past stop() without bound.
+        let (session, release, server) = held_session().await;
+        let send_session = session.clone();
+        // Far larger than any socket buffer, and the held server
+        // never reads, so the write blocks part-way through.
+        let send = tokio::spawn(async move {
+            send_session
+                .send_body(vec![0u8; 32 * 1024 * 1024], true, true)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        session.stop().await;
+        let result = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .expect("stop must cancel a blocked send write")
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "a send write cancelled by stop must fail as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        let _ = release.send(());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn container_children_share_one_decompression_budget() {
+        // CodeRabbit on PR39: the 16 MiB cap applied per inflate
+        // call, so every gzip_packed child of one container could
+        // expand to the full cap and the sum had no bound.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut inner = vec![0u8; 10 * 1024 * 1024];
+        inner[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+        let child = |msg_id| Message {
+            msg_id,
+            seq_no: 0,
+            body: RawObject(gzip_packed_body(&inner)),
+        };
+        let container = MsgContainer {
+            messages: vec![child(500), child(501)],
+        };
+        session
+            .handle_message(
+                Message {
+                    msg_id: 502,
+                    seq_no: 0,
+                    body: RawObject(container.to_bytes()),
+                },
+                &updates_tx,
+            )
+            .await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 2);
+        assert_eq!(delivered[0].len(), inner.len());
+        let total: usize = delivered.iter().map(Vec::len).sum();
+        assert!(
+            total as u64 <= MAX_DECOMPRESSED_SIZE + 1024 * 1024,
+            "children of one packet expanded past the shared budget: {total} bytes"
+        );
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
     #[test]
     fn inflate_if_packed_roundtrip() {
         let inner = vec![1, 0, 0, 0, 42, 0, 0, 0];
@@ -1224,8 +1321,13 @@ mod tests {
         let packed = mgngram_tl::core::GzipPacked {
             packed_data: encoder.finish().unwrap(),
         };
-        assert_eq!(inflate_if_packed(&packed.to_bytes()), inner);
-        assert_eq!(inflate_if_packed(&inner), inner);
+        let mut budget = MAX_DECOMPRESSED_SIZE;
+        assert_eq!(
+            inflate_if_packed_within(&packed.to_bytes(), &mut budget),
+            inner
+        );
+        assert_eq!(budget, MAX_DECOMPRESSED_SIZE - inner.len() as u64);
+        assert_eq!(inflate_if_packed_within(&inner, &mut budget), inner);
         // A gzip bomb past the cap is not inflated.
         let big = vec![0u8; 17 * 1024 * 1024];
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1233,6 +1335,11 @@ mod tests {
         let bomb = mgngram_tl::core::GzipPacked {
             packed_data: encoder.finish().unwrap(),
         };
-        assert_eq!(inflate_if_packed(&bomb.to_bytes()), bomb.to_bytes());
+        let mut budget = MAX_DECOMPRESSED_SIZE;
+        assert_eq!(
+            inflate_if_packed_within(&bomb.to_bytes(), &mut budget),
+            bomb.to_bytes()
+        );
+        assert_eq!(budget, MAX_DECOMPRESSED_SIZE);
     }
 }
