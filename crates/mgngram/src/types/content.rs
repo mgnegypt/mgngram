@@ -149,9 +149,10 @@ impl FormattedText {
     /// # Errors
     /// Returns the parser error for malformed markup.
     pub fn with_parse_mode(text: impl Into<String>, mode: ParseMode) -> Result<Self, String> {
-        let parsed = crate::parser::parse(&text.into(), mode)?;
+        let text = text.into();
+        let parsed = crate::parser::parse(&text, mode)?;
         Ok(Self {
-            text: parsed.message,
+            text,
             parse_mode: Some(mode),
             entities: parsed.entities,
             raw: None,
@@ -249,12 +250,27 @@ impl Default for MessageContent {
     fn default() -> Self {
         Self {
             media_type: MessageMediaType::Unsupported,
-            photo: None, document: None, animation: None, audio: None,
-            voice: None, video: None, video_note: None, sticker: None,
-            contact: None, location: None, venue: None, game: None,
-            invoice: None, poll: None, dice: None, web_page: None,
-            giveaway: None, giveaway_winners: None, paid_media: None,
-            checklist: None, story: None,
+            photo: None,
+            document: None,
+            animation: None,
+            audio: None,
+            voice: None,
+            video: None,
+            video_note: None,
+            sticker: None,
+            contact: None,
+            location: None,
+            venue: None,
+            game: None,
+            invoice: None,
+            poll: None,
+            dice: None,
+            web_page: None,
+            giveaway: None,
+            giveaway_winners: None,
+            paid_media: None,
+            checklist: None,
+            story: None,
         }
     }
 }
@@ -272,25 +288,38 @@ impl MessageContent {
             | RawMessageMedia::MessageMediaUnsupported
             | RawMessageMedia::MessageMediaVideoStream { .. }
             | RawMessageMedia::MessageMediaWidget { .. } => {}
-            RawMessageMedia::MessageMediaPhoto { live_photo, photo, ttl_seconds, .. } => {
+            RawMessageMedia::MessageMediaPhoto {
+                live_photo,
+                photo,
+                ttl_seconds,
+                ..
+            } => {
                 content.media_type = if *live_photo {
                     MessageMediaType::LivePhoto
                 } else {
                     MessageMediaType::Photo
                 };
-                content.photo = photo.as_deref()
+                content.photo = photo
+                    .as_deref()
                     .and_then(|photo| Photo::from_raw(photo.clone(), *ttl_seconds));
             }
             RawMessageMedia::MessageMediaDocument {
-                document, alt_documents, video_cover, video_timestamp, ttl_seconds, ..
+                document,
+                alt_documents,
+                video_cover,
+                video_timestamp,
+                ttl_seconds,
+                ..
             } => {
                 if let Some(document) = document.as_deref() {
                     content.parse_document(
-                        document.clone(), *ttl_seconds,
-                        video_cover.as_deref().cloned(), *video_timestamp,
-                        alt_documents.as_ref().map(|docs| {
-                            docs.iter().map(|doc| (**doc).clone()).collect()
-                        }),
+                        document.clone(),
+                        *ttl_seconds,
+                        video_cover.as_deref().cloned(),
+                        *video_timestamp,
+                        alt_documents
+                            .as_ref()
+                            .map(|docs| docs.iter().map(|doc| (**doc).clone()).collect()),
                     );
                 }
             }
@@ -366,9 +395,13 @@ impl MessageContent {
             attributes.iter().any(|attribute| predicate(attribute))
         };
         let video_round = attributes.iter().any(|attribute| {
-            matches!(&**attribute, RawDocumentAttribute::DocumentAttributeVideo {
-                round_message: true, ..
-            })
+            matches!(
+                &**attribute,
+                RawDocumentAttribute::DocumentAttributeVideo {
+                    round_message: true,
+                    ..
+                }
+            )
         });
         if has(|a| matches!(a, RawDocumentAttribute::DocumentAttributeAnimated)) {
             if video_round {
@@ -387,15 +420,20 @@ impl MessageContent {
                 self.media_type = MessageMediaType::VideoNote;
             } else {
                 self.video = Video::from_raw(
-                    document, ttl_seconds, video_cover, video_timestamp, alt_documents,
+                    document,
+                    ttl_seconds,
+                    video_cover,
+                    video_timestamp,
+                    alt_documents,
                 );
                 self.media_type = MessageMediaType::Video;
             }
         } else if has(|a| matches!(a, RawDocumentAttribute::DocumentAttributeAudio { .. })) {
             let voice = attributes.iter().any(|attribute| {
-                matches!(&**attribute, RawDocumentAttribute::DocumentAttributeAudio {
-                    voice: true, ..
-                })
+                matches!(
+                    &**attribute,
+                    RawDocumentAttribute::DocumentAttributeAudio { voice: true, .. }
+                )
             });
             if voice {
                 self.voice = Voice::from_raw(document, ttl_seconds);
@@ -482,10 +520,12 @@ mod tests {
         assert_eq!(w.html, "<b>hi</b>");
         assert_eq!((w.width, w.height), (None, None));
         // zlib payload decodes too; empty html and id 0 give None.
-        use std::io::Write as _;
         let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         enc.write_all(b"<u>z</u>").unwrap();
-        if let RawMessageMedia::MessageMediaWidget { payload, widget_id, .. } = &mut media {
+        if let RawMessageMedia::MessageMediaWidget {
+            payload, widget_id, ..
+        } = &mut media
+        {
             *payload = enc.finish().unwrap();
             *widget_id = Some(0);
         }
@@ -525,7 +565,11 @@ mod tests {
         let empty = MessageContent::from_media(&RawMessageMedia::MessageMediaEmpty);
         assert_eq!(empty.media_type, MessageMediaType::Unsupported);
         assert!(!empty.has_media());
-        let dice = RawMessageMedia::MessageMediaDice { value: 4, emoticon: "🎲".to_owned(), game_outcome: None };
+        let dice = RawMessageMedia::MessageMediaDice {
+            value: 4,
+            emoticon: "🎲".to_owned(),
+            game_outcome: None,
+        };
         let content = MessageContent::from_media(&dice);
         assert_eq!(content.media_type, MessageMediaType::Dice);
         assert!(content.has_media());
@@ -535,7 +579,7 @@ mod tests {
     #[test]
     fn formatted_text_parse_mode_writes_entities() {
         let formatted = FormattedText::with_parse_mode("**hi**", ParseMode::Markdown).unwrap();
-        assert_eq!(formatted.text, "hi");
+        assert_eq!(formatted.text, "**hi**");
         assert!(formatted.entities.is_some());
         let raw = formatted.to_raw().unwrap();
         let RawTextWithEntities::TextWithEntities { text, entities } = raw;

@@ -21,7 +21,6 @@ use crate::storage::get_peer_id;
 use crate::types::MessageEntity;
 use crate::types::chat::Chat;
 use crate::types::content::{MessageContent, Widget};
-use crate::types::story::Story;
 use crate::types::interaction::{
     ExternalReplyInfo, LinkPreviewOptions, MessageOrigin, MessageReactions, ReplyMarkup, TextQuote,
 };
@@ -29,6 +28,7 @@ use crate::types::media::{Animation, Audio, Document, Photo, Sticker, Video, Vid
 use crate::types::media_extra::{Contact, Dice, Game, Invoice, Location, Poll, Venue, WebPage};
 use crate::types::media_extra2::{Checklist, Giveaway, GiveawayWinners, PaidMediaInfo};
 use crate::types::service::ServiceAction;
+use crate::types::story::Story;
 use crate::types::user::User;
 use mgngram_tl::generated::types::{
     Document as RawDocument, DocumentAttribute as RawDocumentAttribute,
