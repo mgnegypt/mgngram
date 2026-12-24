@@ -6,13 +6,14 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `8095409` بعد دمج PR رقم 50 (دفعة types رقم 11:
+- `main` عند `df71a1b` بعد دمج PR رقم 51 (كشف
+  `subscription_period` على Invoice) وPR رقم 50 (دفعة types رقم 11:
   أنواع payments وStars الأربعة عشر مع توسيع Invoice بحقول
   Kurigram الكاملة)، ودفعة types رقم 12 (BotCommand
   وBotCommandScope بسبع subclasses وMenuButton بثلاث subclasses
   وCallbackQuery بأربع updates بتاعتها، وdata بتاعتها
   `CallbackData::Text/Bytes`) في PR رقم 52 مفتوح للمراجعة
-  وموافقة الدمج. **1983 اختبار** ناجح محليًا (328 في mgngram
+  وموافقة الدمج. **1984 اختبار** ناجح محليًا (329 في mgngram
   و1652 في mgngram-tl و3 wire)، منهم 11 اختبار جديد للدفعة،
   قبل CI. أنواع Input* الخاصة بالدفع
   وbound methods وحقل matches معلنة لدفعات لاحقة.

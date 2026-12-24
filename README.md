@@ -34,12 +34,13 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
-عند `main` رقم `8095409` (2026-12-24) بعد دمج PR رقم 50
+عند `main` رقم `df71a1b` (2026-12-24) بعد دمج PR رقم 51
+(كشف `subscription_period` على Invoice) وPR رقم 50
 (دفعة types رقم 11: أنواع payments وStars الأربعة عشر مع
 توسيع Invoice)، ودفعة types رقم 12 (BotCommand
 وBotCommandScope بسبع subclasses وMenuButton بثلاث subclasses
 وCallbackQuery بـ`CallbackData::Text/Bytes`) في PR رقم 52
-مفتوح للمراجعة وموافقة الدمج: **1983 اختبار** ناجح محليًا
+مفتوح للمراجعة وموافقة الدمج: **1984 اختبار** ناجح محليًا
 (منهم 11 جديد للدفعة) قبل CI. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
