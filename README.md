@@ -15,6 +15,16 @@ Kurigram هي هي، إعادة كتابة من الصفر بلغة Rust، بك�
 Telegram؛ ده بيتبني مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند
 بيتعلم عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
 
+تدقيق Issues رقم 22 ل26 شغال على دفعات معلنة، ودفعة باقي رقم 26
+بنود 11 و12 في PR رقم 44: `me_username` بيترجع بعد restart من كاش
+peers ففلاتر `/cmd@BotUsername` تشتغل، و`ChannelForbidden` الـsupergroup
+بيفضل supergroup في الفلاتر، وcursors الـdifference ما بترجعش لورا،
+و`invoke` بيستنى FloodWait لحد `sleep_threshold` (الافتراضي 10 ثواني)
+بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة ويعيد
+المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن وconnect الجاري
+بيتلغي بـstop. الاختبارات 1947. اللي لسه معلن: `linked_channel` محتاج
+ChatFull من methods المرحلة 6، وقناة updates المحدودة في دفعة الجلسة.
+
 ## أرقام الهدف
 
 من Kurigram upstream commit `778ab4d` (2026-12-10)، إصدار 2.2.28، TL layer 237:
