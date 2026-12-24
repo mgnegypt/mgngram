@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod chat;
+pub mod content;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
@@ -23,6 +24,7 @@ pub use auth::{
     PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use content::{FormattedText, MessageContent, Widget};
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
     EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
