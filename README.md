@@ -34,9 +34,11 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
-عند `main` رقم `8095409` (2026-12-24) بعد دمج دفعة types رقم 11
-(أنواع payments وStars)، ودفعة types رقم 13 (أنواع
-InputPrivacyRule) في PR مفتوح للمراجعة: **1971 اختبار** ناجح محليًا قبل CI. المكتبة لسه مش
+عند `main` رقم `df71a1b` (2026-12-24) بعد دمج PR رقم 51
+(كشف `subscription_period` على Invoice) وPR رقم 50
+(دفعة types رقم 11: أنواع payments وStars)، ودفعة types رقم 13
+(أنواع InputPrivacyRule) في PR رقم 53 مفتوح للمراجعة وموافقة
+الدمج: **1972 اختبار** ناجح محليًا قبل CI. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
