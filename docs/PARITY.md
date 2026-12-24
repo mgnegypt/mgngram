@@ -950,7 +950,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `StarAmount`
 - [x] `Sticker`
 - [ ] `StickerSet`
-- [ ] `Story`
+- [x] `Story`
 - [ ] `StoryView`
 - [x] `StrippedThumbnail`
 - [ ] `SuccessfulPayment`
