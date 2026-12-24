@@ -602,17 +602,17 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `TermsOfService`
 - [ ] `AreaPosition`
 - [ ] `BotAccessSettings`
-- [ ] `BotCommand`
-- [ ] `BotCommandScope`
-- [ ] `BotCommandScopeAllChatAdministrators`
-- [ ] `BotCommandScopeAllGroupChats`
-- [ ] `BotCommandScopeAllPrivateChats`
-- [ ] `BotCommandScopeChat`
-- [ ] `BotCommandScopeChatAdministrators`
-- [ ] `BotCommandScopeChatMember`
-- [ ] `BotCommandScopeDefault`
+- [x] `BotCommand`
+- [x] `BotCommandScope`
+- [x] `BotCommandScopeAllChatAdministrators`
+- [x] `BotCommandScopeAllGroupChats`
+- [x] `BotCommandScopeAllPrivateChats`
+- [x] `BotCommandScopeChat`
+- [x] `BotCommandScopeChatAdministrators`
+- [x] `BotCommandScopeChatMember`
+- [x] `BotCommandScopeDefault`
 - [x] `CallbackGame`
-- [ ] `CallbackQuery`
+- [x] `CallbackQuery`
 - [ ] `ChatBoostUpdated`
 - [ ] `ChatShared`
 - [x] `CopyTextButton`
@@ -629,10 +629,10 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `LabeledPrice`
 - [x] `LoginUrl`
 - [ ] `ManagedBotUpdated`
-- [ ] `MenuButton`
-- [ ] `MenuButtonCommands`
-- [ ] `MenuButtonDefault`
-- [ ] `MenuButtonWebApp`
+- [x] `MenuButton`
+- [x] `MenuButtonCommands`
+- [x] `MenuButtonDefault`
+- [x] `MenuButtonWebApp`
 - [ ] `MessageGenerationStopped`
 - [ ] `MessageReactionCountUpdated`
 - [ ] `MessageReactionUpdated`
