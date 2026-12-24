@@ -84,6 +84,13 @@ pub struct Session {
     inner: Arc<Inner>,
 }
 
+fn session_closed() -> SessionError {
+    SessionError::Io(io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "session closed",
+    ))
+}
+
 fn now_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -173,14 +180,52 @@ impl Session {
         seq_no
     }
 
+    fn is_stopped(&self) -> bool {
+        self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Sends one TL body and, when `wait_response`, registers a pending
-    /// result keyed by the message id.
+    /// result keyed by the message id. Returns the message id so the
+    /// waiter can drop its pending entry when it stops waiting.
+    ///
+    /// Allocation of `(msg_id, seq_no)`, pending registration, and the
+    /// wire write all happen under the sender lock: concurrent sends
+    /// cannot overtake each other between allocating their ids and
+    /// reaching the wire, which is the order the server checks.
+    /// Lock order is sender first, then the id/seq/pending/salt locks;
+    /// no other path takes those locks and then the sender.
     async fn send_body(
         &self,
         body: Vec<u8>,
         content_related: bool,
         wait_response: bool,
-    ) -> Result<Option<oneshot::Receiver<Result<Vec<u8>, SessionError>>>, SessionError> {
+    ) -> Result<
+        (
+            i64,
+            Option<oneshot::Receiver<Result<Vec<u8>, SessionError>>>,
+        ),
+        SessionError,
+    > {
+        // Wait for the sender lock and the stop signal together: an
+        // earlier write can hold the sender while blocked, and stop()
+        // returns without taking it, so waiting on the lock alone
+        // would hang this caller past the stop with no timeout (the
+        // reply timeout only starts after send_body returns).
+        // Register for the stop signal before checking the flag, so a
+        // stop landing between the check and the wait is not lost.
+        let notified = self.inner.stop_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_stopped() {
+            return Err(session_closed());
+        }
+        let mut sender = tokio::select! {
+            sender = self.inner.sender.lock() => sender,
+            () = &mut notified => return Err(session_closed()),
+        };
+        if self.is_stopped() {
+            return Err(session_closed());
+        }
         let msg_id = self.next_msg_id().await;
         let seq_no = self.next_seq_no(content_related).await;
         let message = Message {
@@ -189,8 +234,18 @@ impl Session {
             body: RawObject(body),
         };
         let receiver = if wait_response {
-            let (sender, receiver) = oneshot::channel();
-            self.inner.pending.lock().await.insert(msg_id, sender);
+            let (pending_sender, receiver) = oneshot::channel();
+            let mut pending = self.inner.pending.lock().await;
+            // Recheck under the pending lock, closing the race with
+            // stop(): either this entry lands before fail_pending
+            // drains the map (and is failed by it), or stop already
+            // landed and nothing is registered on a dead session.
+            // The seq_no allocated above is simply never sent; a
+            // stopped session never sends again, so no gap matters.
+            if self.is_stopped() {
+                return Err(session_closed());
+            }
+            pending.insert(msg_id, pending_sender);
             Some(receiver)
         } else {
             None
@@ -203,12 +258,30 @@ impl Session {
             &self.inner.auth_key,
             &self.inner.auth_key_id,
         );
-        let result = self.inner.sender.lock().await.send(&packet).await;
-        if let Err(error) = result {
+        if let Err(error) = sender.send(&packet).await {
             self.inner.pending.lock().await.remove(&msg_id);
             return Err(SessionError::Io(error));
         }
-        Ok(receiver)
+        Ok((msg_id, receiver))
+    }
+
+    /// Waits for the reply registered under `msg_id`. On timeout the
+    /// pending entry is removed, so a late reply resolves nothing
+    /// and the map does not leak an entry per timed-out call.
+    async fn await_reply(
+        &self,
+        msg_id: i64,
+        receiver: oneshot::Receiver<Result<Vec<u8>, SessionError>>,
+        wait: Duration,
+    ) -> Result<Vec<u8>, SessionError> {
+        match tokio::time::timeout(wait, receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(session_closed()),
+            Err(_) => {
+                self.inner.pending.lock().await.remove(&msg_id);
+                Err(SessionError::Timeout)
+            }
+        }
     }
 
     /// Invokes a TL function and waits for its typed response, retrying once
@@ -230,24 +303,17 @@ impl Session {
     /// Returns [`SessionError`] on I/O failure, RPC error, or timeout.
     pub async fn invoke_raw(&self, body: Vec<u8>) -> Result<Vec<u8>, SessionError> {
         for attempt in 0..2 {
-            let receiver = self
-                .send_body(body.clone(), true, true)
-                .await?
+            let (msg_id, receiver) = self.send_body(body.clone(), true, true).await?;
+            let receiver = receiver
                 .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
-            match tokio::time::timeout(Duration::from_secs(15), receiver).await {
-                Ok(Ok(result)) => match result {
-                    Ok(bytes) => return Ok(bytes),
-                    Err(SessionError::Malformed(message))
-                        if message == "bad_server_salt" && attempt == 0 => {}
-                    Err(error) => return Err(error),
-                },
-                Ok(Err(_)) => {
-                    return Err(SessionError::Io(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "session closed",
-                    )));
-                }
-                Err(_) => return Err(SessionError::Timeout),
+            match self
+                .await_reply(msg_id, receiver, Duration::from_secs(15))
+                .await
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(SessionError::Malformed(message))
+                    if message == "bad_server_salt" && attempt == 0 => {}
+                Err(error) => return Err(error),
             }
         }
         Err(SessionError::Timeout)
@@ -260,14 +326,14 @@ impl Session {
     /// Returns [`SessionError`] when the ping fails.
     pub async fn ping(&self) -> Result<(), SessionError> {
         let ping_id = self.next_msg_id().await;
-        let receiver = self
+        let (msg_id, receiver) = self
             .send_body(Ping { ping_id }.to_bytes(), false, true)
-            .await?
-            .ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
-        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
-            Ok(Ok(Ok(_))) => Ok(()),
-            _ => Err(SessionError::Timeout),
-        }
+            .await?;
+        let receiver =
+            receiver.ok_or_else(|| SessionError::Malformed("no pending receiver".to_owned()))?;
+        self.await_reply(msg_id, receiver, Duration::from_secs(10))
+            .await
+            .map(|_| ())
     }
 
     /// Stops the receive loop and fails every pending waiter, even
@@ -284,10 +350,7 @@ impl Session {
     async fn fail_pending(&self) {
         let mut pending = self.inner.pending.lock().await;
         for (_, sender) in pending.drain() {
-            let _ = sender.send(Err(SessionError::Io(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "session closed",
-            ))));
+            let _ = sender.send(Err(session_closed()));
         }
     }
 
@@ -344,7 +407,7 @@ impl Session {
                 let notified = self.inner.stop_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                if self.is_stopped() {
                     break;
                 }
                 let mut receiver = self.inner.receiver.lock().await;
@@ -381,8 +444,16 @@ impl Session {
             }
             self.flush_acks().await;
         }
-        // Fail every waiter so invokes do not hang on a dead session.
+        // The session is dead however the loop ended (stop, transport
+        // close, or a transport error code): mark it stopped and wake
+        // any send_body waiting on the sender lock before failing the
+        // waiters, so a later send is rejected as session closed
+        // instead of registering a waiter nothing will ever fail.
         // Dropping `updates` here closes the channel for the pump.
+        self.inner
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.inner.stop_notify.notify_waiters();
         self.fail_pending().await;
     }
 
@@ -403,7 +474,7 @@ impl Session {
         let notified = self.inner.stop_notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if self.inner.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.is_stopped() {
             return;
         }
         tokio::select! {
@@ -635,6 +706,275 @@ mod tests {
         let _ = release.send(());
         blocker.await.unwrap();
         server.abort();
+    }
+
+    /// A session against a local listener that accepts and then holds
+    /// the socket open until released, so no reply ever arrives.
+    async fn held_session() -> (Session, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release, released) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _ = released.await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, _updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        (session, release, server)
+    }
+
+    async fn wait_pending(session: &Session, expected: usize) {
+        for _ in 0..10_000 {
+            if session.inner.pending.lock().await.len() == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("pending never reached {expected} entries");
+    }
+
+    #[tokio::test]
+    async fn stopped_session_rejects_send_body_without_registering_pending() {
+        let (session, release, server) = held_session().await;
+        session.stop().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.send_body(vec![1, 0, 0, 0], true, true),
+        )
+        .await
+        .expect("send_body on a stopped session must not hang");
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "stopped session must reject send_body as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_releases_send_body_waiting_on_the_sender_lock() {
+        // Issue #25 / CodeRabbit Major: a writer holding the sender
+        // (a blocked TCP write) must not make a later send_body hang
+        // past stop(); stop returns without taking the sender, and
+        // the reply timeout only starts after send_body returns.
+        let (session, release, server) = held_session().await;
+        let (release_sender, sender_released) = oneshot::channel::<()>();
+        let blocker_session = session.clone();
+        let blocker = tokio::spawn(async move {
+            let _sender = blocker_session.inner.sender.lock().await;
+            let _ = sender_released.await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let send_session = session.clone();
+        let send =
+            tokio::spawn(async move { send_session.send_body(vec![1, 0, 0, 0], true, true).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        session.stop().await;
+        let result = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .expect("stop must release send_body waiting on the sender lock")
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "send_body released by stop must fail as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        let _ = release_sender.send(());
+        blocker.await.unwrap();
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transport_close_marks_session_stopped_for_later_sends() {
+        // Issue #25 / CodeRabbit Minor: when the transport closes,
+        // recv_loop must mark the session stopped; otherwise a later
+        // send_body registers a waiter that nothing ever fails and
+        // the caller waits out the full reply timeout.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(socket);
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, mut updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(2), updates_rx.recv())
+            .await
+            .expect("updates channel must close on transport close");
+        assert!(closed.is_none());
+        assert!(
+            session.is_stopped(),
+            "recv_loop exit must mark the session stopped"
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.send_body(vec![1, 0, 0, 0], true, true),
+        )
+        .await
+        .expect("send_body after transport close must not hang");
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::Io(ref error))
+                    if error.kind() == io::ErrorKind::ConnectionAborted
+            ),
+            "send_body after transport close must fail as session closed"
+        );
+        assert_eq!(session.inner.pending.lock().await.len(), 0);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ping_timeout_removes_pending_entry() {
+        // The held server never replies, so ping runs into its real
+        // 10 second timeout; the pending entry must not survive it.
+        // invoke_raw waits through the same path.
+        let (session, release, server) = held_session().await;
+        let ping_session = session.clone();
+        let ping = tokio::spawn(async move { ping_session.ping().await });
+        wait_pending(&session, 1).await;
+        assert!(matches!(ping.await.unwrap(), Err(SessionError::Timeout)));
+        assert_eq!(
+            session.inner.pending.lock().await.len(),
+            0,
+            "ping timeout must not leak its pending entry"
+        );
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_sends_keep_msg_id_and_seq_no_in_wire_order() {
+        use tokio::io::AsyncReadExt as _;
+
+        const SENDS: usize = 2;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut tag = [0u8; 1];
+            socket.read_exact(&mut tag).await.unwrap();
+            assert_eq!(tag, [0xef]);
+            let mut packets = Vec::with_capacity(SENDS);
+            for _ in 0..SENDS {
+                let mut first = [0u8; 1];
+                socket.read_exact(&mut first).await.unwrap();
+                let words = if first[0] == 0x7f {
+                    let mut rest = [0u8; 3];
+                    socket.read_exact(&mut rest).await.unwrap();
+                    usize::from(rest[0]) | usize::from(rest[1]) << 8 | usize::from(rest[2]) << 16
+                } else {
+                    usize::from(first[0])
+                };
+                let mut packet = vec![0u8; words * 4];
+                socket.read_exact(&mut packet).await.unwrap();
+                packets.push(packet);
+            }
+            packets
+        });
+        let auth = AuthKey {
+            key: [7; 256],
+            server_salt: 0,
+            time_offset: 0.0,
+        };
+        let (session, _updates_rx) = Session::connect_with_auth_key(
+            (&address.ip().to_string(), address.port()),
+            2,
+            None,
+            auth,
+        )
+        .await
+        .unwrap();
+
+        // Hold the pending lock so the first send is delayed between
+        // allocating its (msg_id, seq_no) and registering/sending,
+        // exactly the interleaving a busy scheduler can produce. The
+        // second send must not overtake it on the wire.
+        let pending_guard = session.inner.pending.lock().await;
+        let first_session = session.clone();
+        let first =
+            tokio::spawn(async move { first_session.send_body(vec![0u8; 8], true, true).await });
+        for _ in 0..10_000 {
+            if *session.inner.seq_counter.lock().await == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*session.inner.seq_counter.lock().await, 1);
+        let second_session = session.clone();
+        let second =
+            tokio::spawn(async move { second_session.send_body(vec![0u8; 8], true, false).await });
+        // Let the second send run as far as it can before releasing
+        // the first one.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        drop(pending_guard);
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+
+        let packets = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("server must receive every packet")
+            .unwrap();
+        assert_eq!(packets.len(), SENDS);
+        // Decrypt each outgoing packet the way the server would, and
+        // read the (msg_id, seq_no) pair in wire order.
+        let auth_key = [7u8; 256];
+        let mut previous_msg_id = 0i64;
+        for (index, packet) in packets.iter().enumerate() {
+            let mut msg_key = [0u8; 16];
+            msg_key.copy_from_slice(&packet[8..24]);
+            let (aes_key, aes_iv) = mtproto::kdf(&auth_key, &msg_key, true);
+            let plain =
+                crate::crypto::aes::ige256_decrypt(&packet[24..], &aes_key, &aes_iv).unwrap();
+            let msg_id = i64::from_le_bytes(plain[16..24].try_into().unwrap());
+            let seq_no = i32::from_le_bytes(plain[24..28].try_into().unwrap());
+            assert!(
+                msg_id > previous_msg_id,
+                "wire msg_id {msg_id} at {index} is not after {previous_msg_id}"
+            );
+            assert_eq!(
+                seq_no,
+                i32::try_from(index * 2 + 1).unwrap(),
+                "wire seq_no at {index} is out of order"
+            );
+            previous_msg_id = msg_id;
+        }
     }
 
     #[test]
