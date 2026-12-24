@@ -240,4 +240,60 @@ mod tests {
             kdf(&auth_key, &msg_key, false)
         );
     }
+
+    fn server_packet(
+        message: &Message,
+        session_id: &[u8; 8],
+        auth_key: &[u8; 256],
+        key_id: &[u8; 8],
+    ) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&12345i64.to_le_bytes());
+        data.extend_from_slice(session_id);
+        data.extend_from_slice(&message.to_bytes());
+        let padding_len = (16 - (data.len() + 12) % 16) % 16 + 12;
+        data.extend(vec![0u8; padding_len]);
+        let msg_key_large = Sha256::digest([&auth_key[96..128], &data].concat());
+        let msg_key: [u8; 16] = msg_key_large[8..24].try_into().unwrap();
+        let (aes_key, aes_iv) = kdf(auth_key, &msg_key, false);
+        let mut packet = Vec::new();
+        packet.extend_from_slice(key_id);
+        packet.extend_from_slice(&msg_key);
+        packet.extend_from_slice(&ige256_encrypt(&data, &aes_key, &aes_iv).unwrap());
+        packet
+    }
+
+    #[test]
+    fn msg_key_is_verified_before_session_id_is_inspected() {
+        // Oracle check (issue #23 item 5): a packet whose session id is
+        // wrong AND whose msg_key is wrong must fail as MsgKeyMismatch;
+        // answering SessionIdMismatch first leaks plaintext structure
+        // before authentication.
+        let (message, session_id, auth_key, key_id) = sample();
+        let mut packet = server_packet(&message, &[1u8; 8], &auth_key, &key_id);
+        packet[8] ^= 0xff; // corrupt msg_key
+        assert_eq!(
+            unpack(&packet, &session_id, &auth_key, &key_id),
+            Err(UnpackError::MsgKeyMismatch)
+        );
+    }
+
+    #[test]
+    fn negative_odd_msg_id_is_rejected() {
+        let (mut message, session_id, auth_key, key_id) = sample();
+        message.msg_id = -7;
+        let packet = server_packet(&message, &session_id, &auth_key, &key_id);
+        assert!(unpack(&packet, &session_id, &auth_key, &key_id).is_err());
+    }
+
+    #[test]
+    fn body_not_multiple_of_four_is_rejected() {
+        let (mut message, session_id, auth_key, key_id) = sample();
+        message.body = RawObject(vec![1, 0, 0, 0, 42, 0]);
+        let packet = server_packet(&message, &session_id, &auth_key, &key_id);
+        assert_eq!(
+            unpack(&packet, &session_id, &auth_key, &key_id),
+            Err(UnpackError::InvalidPadding)
+        );
+    }
 }
