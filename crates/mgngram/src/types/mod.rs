@@ -7,6 +7,7 @@
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
 pub mod auth;
+pub mod bot;
 pub mod chat;
 pub mod content;
 pub mod input_payments;
@@ -25,6 +26,13 @@ pub use auth::{
     ActiveSession, ActiveSessions, FirebaseAuthenticationSettings,
     FirebaseAuthenticationSettingsAndroid, FirebaseAuthenticationSettingsIos,
     PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
+};
+pub use bot::{
+    BotCommand, BotCommandScope, BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats, BotCommandScopeChat,
+    BotCommandScopeChatAdministrators, BotCommandScopeChatMember, BotCommandScopeDefault,
+    CallbackData, CallbackQuery, MenuButton, MenuButtonCommands, MenuButtonDefault,
+    MenuButtonWebApp,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use content::{FormattedText, MessageContent, Widget};
