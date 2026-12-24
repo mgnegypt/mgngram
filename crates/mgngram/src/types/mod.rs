@@ -15,6 +15,7 @@ pub mod media_extra;
 pub mod media_extra2;
 pub mod message;
 pub mod payments;
+pub mod privacy;
 pub mod service;
 pub mod story;
 pub mod user;
@@ -49,6 +50,13 @@ pub use payments::{
     LabeledPrice, OrderInfo, PaymentForm, PaymentOption, PaymentResult, PreCheckoutQuery,
     PurchasedPaidMedia, RefundedPayment, SavedCredentials, ShippingAddress, ShippingOption,
     ShippingQuery, StarAmount, SuccessfulPayment,
+};
+pub use privacy::{
+    InputPrivacyRule, InputPrivacyRuleAllowAll, InputPrivacyRuleAllowBots,
+    InputPrivacyRuleAllowChats, InputPrivacyRuleAllowCloseFriends, InputPrivacyRuleAllowContacts,
+    InputPrivacyRuleAllowPremium, InputPrivacyRuleAllowUsers, InputPrivacyRuleDisallowAll,
+    InputPrivacyRuleDisallowBots, InputPrivacyRuleDisallowChats, InputPrivacyRuleDisallowContacts,
+    InputPrivacyRuleDisallowUsers,
 };
 pub use service::ServiceAction;
 pub use story::Story;

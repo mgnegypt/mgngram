@@ -6,14 +6,12 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `2d92906` بعد دمج PR رقم 48 (دفعة types رقم 8)،
-  ودفعة types رقم 11 (أنواع payments وStars الأربعة عشر:
-  LabeledPrice وShippingAddress وOrderInfo وShippingOption
-  وSuccessfulPayment وRefundedPayment وPreCheckoutQuery
-  وShippingQuery وPurchasedPaidMedia وPaymentForm وPaymentOption
-  وPaymentResult وSavedCredentials وStarAmount، مع توسيع
-  Invoice بحقول Kurigram الكاملة) في PR مفتوح للمراجعة.
-  **1969 اختبار** ناجح محليًا (314 في mgngram و1652 في
+- `main` عند `df71a1b` بعد دمج PR رقم 51 (كشف
+  `subscription_period` على Invoice) وPR رقم 50 (دفعة types رقم 11:
+  أنواع payments وStars الأربعة عشر مع توسيع Invoice بحقول
+  Kurigram الكاملة)، ودفعة types رقم 13 (أنواع InputPrivacyRule
+  الثلاثة عشر) في PR رقم 53 مفتوح للمراجعة وموافقة الدمج.
+  **1972 اختبار** ناجح محليًا (317 في mgngram و1652 في
   mgngram-tl و3 wire) قبل CI. أنواع Input* الخاصة بالدفع
   وbound methods معلنة لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
