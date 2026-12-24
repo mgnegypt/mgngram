@@ -592,14 +592,14 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 
 ## Types (535)
 
-- [ ] `ActiveSession`
-- [ ] `ActiveSessions`
-- [ ] `FirebaseAuthenticationSettings`
-- [ ] `FirebaseAuthenticationSettingsAndroid`
-- [ ] `FirebaseAuthenticationSettingsIos`
-- [ ] `PhoneNumberAuthenticationSettings`
-- [ ] `SentCode`
-- [ ] `TermsOfService`
+- [x] `ActiveSession`
+- [x] `ActiveSessions`
+- [x] `FirebaseAuthenticationSettings`
+- [x] `FirebaseAuthenticationSettingsAndroid`
+- [x] `FirebaseAuthenticationSettingsIos`
+- [x] `PhoneNumberAuthenticationSettings`
+- [x] `SentCode`
+- [x] `TermsOfService`
 - [ ] `AreaPosition`
 - [ ] `BotAccessSettings`
 - [ ] `BotCommand`
@@ -806,7 +806,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ExternalReplyInfo`
 - [ ] `FactCheck`
 - [x] `File`
-- [x] `FormattedText`
+- [ ] `FormattedText`
 - [ ] `ForumTopic`
 - [ ] `ForumTopicClosed`
 - [ ] `ForumTopicCreated`
@@ -846,7 +846,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `MediaArea`
 - [ ] `Str`
 - [ ] `Message`
-- [x] `MessageContent`
+- [ ] `MessageContent`
 - [ ] `MessageEntity`
 - [x] `MessageOrigin`
 - [x] `MessageOriginChannel`
@@ -993,7 +993,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Voice`
 - [ ] `WebAppData`
 - [x] `WebPage`
-- [x] `Widget`
+- [ ] `Widget`
 - [ ] `WriteAccessAllowed`
 - [ ] `Object`
 - [ ] `Update`

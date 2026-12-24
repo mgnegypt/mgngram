@@ -6,21 +6,26 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `5a52a77` بعد دمج Story في PR رقم 28، ودفعة types
-  رقم 8 شغالة في PR رقم 48. **1955 اختبار** ناجح على CI.
+- `main` عند `a958e15` بعد دمج PR رقم 45. CI run رقم 51582770256
+  أخضر على ubuntu-26.04، وAnnotations صفر، و**1949 اختبار** ناجح
+  (294 في mgngram و1652 في mgngram-tl و3 wire).
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
   recover_gaps سلّم الرسالة التانية من غير إعادة تسليم الأولى.
 - المرحلة 5 شغالة: enums وأخطاء RPC والـparser وfile_id ودفعات
-  types من 1 ل6 وStory (PR رقم 28) اتدمجت، ودفعة 8 في PR رقم 48.
+  types من 1 ل6 اتدمجت (PR أرقام 13 ل17 و19 ل21)، وStory في
+  PR رقم 28 اتدمج بعد نهاية التدقيق. دفعة 9: أنواع auth/session
+  (ActiveSession وActiveSessions وSentCode وTermsOfService
+  وPhoneNumberAuthenticationSettings وإعدادات Firebase) في
+  types/auth.rs بحقول Kurigram والraw محفوظ كامل.
 - تدقيق 22 ل26: الدفعات كلها اتدمجت لحد PR رقم 45 (أرقام 27
-  و29 ل45)، بما فيها باقي بندي 11 و12 في PR رقم
-  44 وقناة updates المحدودة من بند 9 في PR رقم 45، والـIssues
-  الخمسة اتقفلت بملخصات مكتوبة.
+  و29 ل45 عدا 28 بتاع Story)، بما فيها باقي بندي 11 و12 في PR رقم
+  44 وقناة updates المحدودة من بند 9 في PR رقم 45. الـIssues
+  الخمسة اتقفلت بملخص مكتوب لكل واحدة بعد التحقق بندًا بندًا.
   باقيان معلنان من رقم 26 لمرحلة 6: تعبئة linked_channel من
   ChatFull، وDC migration الكاملة مع طبقة methods.
-- اللي جاي: باقي
+- اللي جاي: دمج PR رقم 28 بعد المراجعة، وبعدها باقي
   دفعات الـ535 type على دفعات صغيرة معلنة، وبعد ثبات
   types/parser تيجي methods المرحلة 6، ثم الميديا والمكالمات
   داخل mgngram نفسه. بنود مفتوحة معلنة: WEB proxy carrier.
@@ -104,7 +109,7 @@
   إبطال كاش الرتب على أحداث chat member وتعويضه عند الاستدراك.
 - الإثبات الحي تم زي ما هو موثق في المرحلة 3 والحالة الحالية.
 
-## المرحلة 5: الـ types والـ parser — شغالة، دفعات 1 ل7 اتدمجت
+## المرحلة 5: الـ types والـ parser — شغالة، دفعات 1 ل6 اتدمجت وStory جاهز للمراجعة
 
 - أول شريحة: الـ enums الـ 46 كلهم، وأخطاء RPC بجدول Kurigram الكامل
   (945 خطأ معروف)، وparser الـ HTML والـ Markdown رايح جاي مع entities
@@ -153,20 +158,19 @@
   وPaidMediaInfo وPaidMediaPreview وChecklist وChecklistTask بحقول
   صريحة مربوطة في Message، والraw محفوظ كامل، ومن غير قيم مخترعة
   (مراجع القنوات والفائزين ids صريحة لحد حل العميل). اللي لسه بره
-  ومعلن: Story لوحده في دفعة جاية، وبند Message في PARITY لسه
-  غير معلم.
-- دفعة Story (batch7): Story بحقول صريحة مربوط في Message والraw
-  محفوظ كامل، اتدمجت في PR رقم 28 بعد نهاية التدقيق.
-- دفعة Widget وFormattedText وMessageContent (batch8): Widget بـhtml
-  من فك ضغط zlib/gzip زي Kurigram، وFormattedText بـparse_mode
-  وكيانات None لما فاضية، وMessageContent بشكل Kurigram (type
-  مطلوب وحقول الميديا كلها بما فيها story) مربوطين في Message.
+  ومعلن: Story لوحده في دفعة جاية، وWidget وFormattedText
+  وMessageContent، وبند Message في PARITY لسه غير معلم.
+- دفعة Story: Story بحقول صريحة مربوطة في Message، والraw محفوظ
+  كامل، ومن غير قيم مخترعة (مراجع الـpeers ids صريحة، ومفيش fetch
+  للskipped أو min جوه الـparser). اللي لسه بره ومعلن: MediaArea
+  وStoryView وWidget وFormattedText وMessageContent، وبند Message
+  في PARITY لسه غير معلم.
 - اللي لسه بره ومعلن: باقي الـ 535 type class على دفعات صغيرة معلنة.
   مفيش methods أو calls قبل ثبات types/parser.
 - بنود مفتوحة معلنة من مراحل قبلها: WEB proxy carrier.
   الإثبات الحي للرسائل تم.
-- تدقيق Issues رقم 22 ل26 وقف دفعات types لحد ما بنوده خلصت
-  واتقفلت بملخصات مكتوبة، وبعدها Story اتدمج.
+- تدقيق Issues رقم 22 ل26 بيوقف دفعات types الجديدة لحد ما بنوده
+  تخلص؛ PR رقم 28 بتاع Story مستني من غير دمج لحد نهاية التدقيق.
   أول دفعة اتدمجت في PR رقم 27 عند bd91242 (بانك parser على العربي،
   وحد 16 MiB لطول الباكت وفك gzip). دفعة باقي رقم 22 الخاصة
   بـ TL/file_id في PR رقم 29: حد عمق recursion، ورفض عناصر vector
@@ -272,10 +276,12 @@
   وconnect الجاري بيتلغي بـ stop. اللي لسه معلن: linked_channel محتاج
   ChatFull من methods المرحلة 6 فما بيتملاش من حاويات updates، وDC
   migration الكاملة مع طبقة methods.
-- التدقيق خلص: دفعات 22 ل26 كلها اتدمجت لحد PR رقم 45
-  والـIssues الخمسة اتقفلت بملخصات مكتوبة، وباقيا رقم 26
-  المعلنان لمرحلة 6 هما linked_channel من ChatFull وDC
-  migration الكاملة.
+- حالة التدقيق عند `a958e15`: دفعات 22 ل26 كلها اتدمجت لحد
+  PR رقم 45، بما فيها باقي رقم 26 في PR رقم 44 (باقي 11 و12)
+  وPR رقم 45 (قناة updates محدودة بسلوك امتلاء معلن من بند
+  9). Issues رقم 22 ل26 كلها اتقفلت بملخص مكتوب بعد التحقق،
+  وباقيا رقم 26 المعلنان لمرحلة 6 هما
+  linked_channel من ChatFull وDC migration الكاملة.
 
 ## المرحلة 6: الـ methods على دفعات
 

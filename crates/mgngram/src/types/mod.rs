@@ -6,8 +6,8 @@
 //! `MessageEntityType` cannot name (the diff entities) are preserved whole
 //! in [`MessageEntity::unknown_raw`] instead of being dropped or renamed.
 
+pub mod auth;
 pub mod chat;
-pub mod content;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
@@ -17,8 +17,12 @@ pub mod service;
 pub mod story;
 pub mod user;
 
+pub use auth::{
+    ActiveSession, ActiveSessions, FirebaseAuthenticationSettings,
+    FirebaseAuthenticationSettingsAndroid, FirebaseAuthenticationSettingsIos,
+    PhoneNumberAuthenticationSettings, SentCode, TermsOfService,
+};
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
-pub use content::{FormattedText, MessageContent, Widget};
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
     EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
