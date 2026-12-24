@@ -1053,6 +1053,21 @@ impl<S: Storage + Send + 'static> Client<S> {
             )),
             result = self.connect_inner(generation, true) => result,
         };
+        // DC migration (issue #26 item 12): a 303 *_MIGRATE_<dc>
+        // during connect moves the stored session to that DC with a
+        // fresh auth key and retries once, Kurigram's login path.
+        let result = match result {
+            Err(ClientError::Session(SessionError::Rpc { code, message }))
+                if migrate_dc(code, &message).is_some() =>
+            {
+                let dc = migrate_dc(code, &message).expect("checked above");
+                match self.migrate_stored_dc(dc).await {
+                    Ok(()) => self.connect_inner(generation, true).await,
+                    Err(error) => Err(error),
+                }
+            }
+            result => result,
+        };
         let transport_dead = {
             let mut flags = self.inner.flags.lock().await;
             if flags.generation != generation {
@@ -1090,6 +1105,31 @@ impl<S: Storage + Send + 'static> Client<S> {
             }
         }
         result
+    }
+
+    /// Moves the stored session to `dc` after a 303 migrate: new
+    /// address from the known DC table, auth key dropped so the retry
+    /// creates one on the target DC. Unknown DC is named, not guessed.
+    async fn migrate_stored_dc(&self, dc: i16) -> Result<(), ClientError> {
+        let address = match (self.inner.config.test_mode, dc) {
+            (false, 1) => "149.154.175.53",
+            (false, 2) => "149.154.167.51",
+            (false, 3) => "149.154.175.100",
+            (false, 4) => "149.154.167.91",
+            (false, 5) => "91.108.56.130",
+            (true, 1) => "149.154.175.10",
+            (true, 2) => "149.154.167.40",
+            (true, 3) => "149.154.175.117",
+            _ => return Err(ClientError::CorruptSession("dc_id")),
+        };
+        let mut storage = self.inner.storage.lock().await;
+        let mut data = storage.session()?;
+        data.dc_id = Some(i32::from(dc));
+        data.server_address = Some(address.to_owned());
+        data.port = Some(if self.inner.config.test_mode { 80 } else { 443 });
+        data.auth_key = None;
+        storage.set_session(&data)?;
+        Ok(())
     }
 
     async fn connect_inner(
