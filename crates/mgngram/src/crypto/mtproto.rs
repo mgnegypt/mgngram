@@ -132,10 +132,10 @@ impl ReplayGuard {
         }
         self.seen.insert(msg_id);
         self.order.push_back(msg_id);
-        if self.order.len() > REPLAY_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.seen.remove(&oldest);
-            }
+        if self.order.len() > REPLAY_CACHE_CAPACITY
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.seen.remove(&oldest);
         }
         Ok(())
     }
@@ -145,7 +145,7 @@ impl ReplayGuard {
 /// (issue #23 item 6): the high 32 bits are the server time in
 /// seconds, accepted from 300 seconds in the past to 30 seconds in
 /// the future relative to `now_seconds` (local time already adjusted
-/// by the session time offset), per the MTProto security guidelines.
+/// by the session time offset), per the `MTProto` security guidelines.
 ///
 /// # Errors
 ///
@@ -340,13 +340,13 @@ mod tests {
 
     fn server_packet(
         message: &Message,
-        session_id: &[u8; 8],
+        session_id: [u8; 8],
         auth_key: &[u8; 256],
-        key_id: &[u8; 8],
+        key_id: [u8; 8],
     ) -> Vec<u8> {
         let mut data = Vec::new();
         data.extend_from_slice(&12345i64.to_le_bytes());
-        data.extend_from_slice(session_id);
+        data.extend_from_slice(&session_id);
         data.extend_from_slice(&message.to_bytes());
         let padding_len = (16 - (data.len() + 12) % 16) % 16 + 12;
         data.extend(vec![0u8; padding_len]);
@@ -354,7 +354,7 @@ mod tests {
         let msg_key: [u8; 16] = msg_key_large[8..24].try_into().unwrap();
         let (aes_key, aes_iv) = kdf(auth_key, &msg_key, false);
         let mut packet = Vec::new();
-        packet.extend_from_slice(key_id);
+        packet.extend_from_slice(&key_id);
         packet.extend_from_slice(&msg_key);
         packet.extend_from_slice(&ige256_encrypt(&data, &aes_key, &aes_iv).unwrap());
         packet
@@ -367,7 +367,7 @@ mod tests {
         // answering SessionIdMismatch first leaks plaintext structure
         // before authentication.
         let (message, session_id, auth_key, key_id) = sample();
-        let mut packet = server_packet(&message, &[1u8; 8], &auth_key, &key_id);
+        let mut packet = server_packet(&message, [1u8; 8], &auth_key, key_id);
         packet[8] ^= 0xff; // corrupt msg_key
         assert_eq!(
             unpack(&packet, &session_id, &auth_key, &key_id),
@@ -379,7 +379,7 @@ mod tests {
     fn negative_odd_msg_id_is_rejected() {
         let (mut message, session_id, auth_key, key_id) = sample();
         message.msg_id = -7;
-        let packet = server_packet(&message, &session_id, &auth_key, &key_id);
+        let packet = server_packet(&message, session_id, &auth_key, key_id);
         assert!(unpack(&packet, &session_id, &auth_key, &key_id).is_err());
     }
 
@@ -387,7 +387,7 @@ mod tests {
     fn body_not_multiple_of_four_is_rejected() {
         let (mut message, session_id, auth_key, key_id) = sample();
         message.body = RawObject(vec![1, 0, 0, 0, 42, 0]);
-        let packet = server_packet(&message, &session_id, &auth_key, &key_id);
+        let packet = server_packet(&message, session_id, &auth_key, key_id);
         assert_eq!(
             unpack(&packet, &session_id, &auth_key, &key_id),
             Err(UnpackError::InvalidPadding)
@@ -400,7 +400,10 @@ mod tests {
         assert_eq!(guard.check_and_record(101), Ok(()));
         assert_eq!(guard.check_and_record(103), Ok(()));
         assert_eq!(guard.check_and_record(101), Err(UnpackError::ReplayedMsgId));
-        assert_eq!(guard.check_and_record(-1), Err(UnpackError::NonPositiveMsgId));
+        assert_eq!(
+            guard.check_and_record(-1),
+            Err(UnpackError::NonPositiveMsgId)
+        );
         // The cache is bounded: after capacity newer ids, the oldest
         // is evicted and may be recorded again.
         for i in 0..REPLAY_CACHE_CAPACITY {
@@ -426,7 +429,10 @@ mod tests {
             validate_msg_id_time(at(now + 31), now),
             Err(UnpackError::MsgIdOutOfWindow)
         );
-        assert_eq!(validate_msg_id_time(-1, now), Err(UnpackError::NonPositiveMsgId));
+        assert_eq!(
+            validate_msg_id_time(-1, now),
+            Err(UnpackError::NonPositiveMsgId)
+        );
     }
 
     #[test]
