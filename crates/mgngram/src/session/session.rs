@@ -69,9 +69,17 @@ struct Inner {
     salt: Mutex<i64>,
     seq_counter: Mutex<i32>,
     last_msg_id: Mutex<i64>,
-    time_offset: Mutex<f64>,
+    /// Server time minus local time; `None` for a restored auth
+    /// key until the first authenticated outer packet bootstraps
+    /// it (see `accept_server_msg_id`).
+    time_offset: Mutex<Option<f64>>,
     pending: Pending,
     pending_acks: Mutex<Vec<i64>>,
+    /// Server `msg_id`s already accepted on this session (issue
+    /// #23 item 6): a replayed packet or container child is
+    /// dropped before routing instead of resolving a waiter or
+    /// delivering an update twice.
+    replay_guard: Mutex<mtproto::ReplayGuard>,
     /// Set by [`Session::stop`]; the receive loop ends on it even
     /// while the transport stays open.
     stopped: std::sync::atomic::AtomicBool,
@@ -147,6 +155,7 @@ impl Session {
             time_offset: Mutex::new(auth.time_offset),
             pending: Arc::new(Mutex::new(HashMap::new())),
             pending_acks: Mutex::new(Vec::new()),
+            replay_guard: Mutex::new(mtproto::ReplayGuard::new()),
             stopped: std::sync::atomic::AtomicBool::new(false),
             stop_notify: Notify::new(),
         });
@@ -162,7 +171,10 @@ impl Session {
     }
 
     async fn next_msg_id(&self) -> i64 {
-        let offset = *self.inner.time_offset.lock().await;
+        // Before the offset is bootstrapped, outgoing ids use local
+        // time; the server's past-time window is wide, and a
+        // bad_msg_notification re-synchronizes the offset.
+        let offset = self.inner.time_offset.lock().await.unwrap_or(0.0);
         #[allow(clippy::cast_possible_truncation)]
         let base = ((now_seconds() + offset) * 4_294_967_296.0) as i64 & !0b11;
         let mut last = self.inner.last_msg_id.lock().await;
@@ -376,7 +388,7 @@ impl Session {
     /// Returns [`SessionError`] when the request fails.
     pub async fn update_future_salts(&self) -> Result<(), SessionError> {
         let salts = self.invoke(&GetFutureSalts { num: 64 }).await?;
-        let offset = *self.inner.time_offset.lock().await;
+        let offset = self.inner.time_offset.lock().await.unwrap_or(0.0);
         let server_now = now_seconds() + offset;
         let mut current = None;
         for salt in &salts.salts {
@@ -522,6 +534,63 @@ impl Session {
         }
     }
 
+    /// Whether a server message may be routed (issue #23 item 6).
+    ///
+    /// Freshness is checked on the enclosing envelope only: an
+    /// outer packet's `msg_id` timestamp must sit inside the
+    /// accepted window around server-adjusted local time, while
+    /// container children keep only the replay check, because
+    /// `MTProto` permits an old message to be resent inside a
+    /// container with a fresh identifier. Every id, outer or
+    /// child, must not repeat on this session, so a replayed
+    /// container cannot smuggle a second delivery past the outer
+    /// id check. A rejected message is dropped silently:
+    /// answering it would give a replaying peer an oracle.
+    ///
+    /// A restored auth key starts with no known time offset.
+    /// The first authenticated outer packet bootstraps it from
+    /// its `msg_id` timestamp before the window is enforced:
+    /// the packet is bound to this session's fresh random id
+    /// and authenticated under the auth key, so only the server
+    /// could have stamped it. Authenticated salt/time recovery
+    /// notifications (`bad_server_salt`, `bad_msg_notification`)
+    /// are likewise preserved and re-synchronize the offset
+    /// instead of being dropped by the window they exist to
+    /// repair; the replay check still applies to them.
+    async fn accept_server_msg_id(&self, msg_id: i64, depth: usize, constructor: u32) -> bool {
+        if depth == 0 {
+            let mut offset = self.inner.time_offset.lock().await;
+            match *offset {
+                None => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let server_time = (msg_id >> 32) as f64;
+                    *offset = Some(server_time - now_seconds());
+                }
+                Some(known) => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let server_now = (now_seconds() + known) as i64;
+                    if mtproto::validate_msg_id_time(msg_id, server_now).is_err() {
+                        // bad_server_salt / bad_msg_notification:
+                        // authenticated recovery notifications carry
+                        // the server's current time in their msg_id.
+                        if constructor != 0xedab_447b && constructor != 0xa7ef_f811 {
+                            return false;
+                        }
+                        #[allow(clippy::cast_precision_loss)]
+                        let server_time = (msg_id >> 32) as f64;
+                        *offset = Some(server_time - now_seconds());
+                    }
+                }
+            }
+        }
+        self.inner
+            .replay_guard
+            .lock()
+            .await
+            .check_and_record(msg_id)
+            .is_ok()
+    }
+
     async fn handle_message(&self, msg: Message, updates: &mpsc::UnboundedSender<Vec<u8>>) {
         // Iterative dispatch with a depth bound: gzip_packed bodies
         // are inflated (size-capped) before routing and MsgContainer
@@ -544,6 +613,12 @@ impl Session {
                 continue;
             }
             let constructor = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+            if !self
+                .accept_server_msg_id(msg.msg_id, depth, constructor)
+                .await
+            {
+                continue;
+            }
             if constructor == MsgContainer::ID {
                 if let Ok(container) = MsgContainer::from_bytes(&body) {
                     // Push reversed so contained messages dispatch in
@@ -557,85 +632,98 @@ impl Session {
             if msg.seq_no % 2 != 0 {
                 self.inner.pending_acks.lock().await.push(msg.msg_id);
             }
-            match constructor {
-                0xf35c_6d01 => {
-                    // rpc_result
-                    if let Ok(RpcResult::RpcResult { req_msg_id, result }) =
-                        RpcResult::from_bytes(&body)
-                    {
-                        let result_bytes = inflate_if_packed_within(&result.0, &mut budget);
-                        let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
-                            match RpcError::from_bytes(&result_bytes) {
-                                Ok(RpcError::RpcError {
-                                    error_code,
-                                    error_message,
-                                }) => Err(SessionError::Rpc {
-                                    code: error_code,
-                                    message: error_message,
-                                }),
-                                _ => Err(SessionError::Malformed("bad rpc_error".to_owned())),
-                            }
-                        } else {
-                            Ok(result_bytes)
-                        };
-                        self.resolve(req_msg_id, result).await;
-                    }
+            self.route_body(constructor, body, &mut budget, updates)
+                .await;
+        }
+    }
+
+    /// Routes one accepted, inflated body: replies resolve their
+    /// waiter, salt notifications adopt the offered salt, and
+    /// everything else goes to the updates channel.
+    async fn route_body(
+        &self,
+        constructor: u32,
+        body: Vec<u8>,
+        budget: &mut u64,
+        updates: &mpsc::UnboundedSender<Vec<u8>>,
+    ) {
+        match constructor {
+            0xf35c_6d01 => {
+                // rpc_result
+                if let Ok(RpcResult::RpcResult { req_msg_id, result }) =
+                    RpcResult::from_bytes(&body)
+                {
+                    let result_bytes = inflate_if_packed_within(&result.0, budget);
+                    let result = if result_bytes.starts_with(&0x2144_ca19u32.to_le_bytes()) {
+                        match RpcError::from_bytes(&result_bytes) {
+                            Ok(RpcError::RpcError {
+                                error_code,
+                                error_message,
+                            }) => Err(SessionError::Rpc {
+                                code: error_code,
+                                message: error_message,
+                            }),
+                            _ => Err(SessionError::Malformed("bad rpc_error".to_owned())),
+                        }
+                    } else {
+                        Ok(result_bytes)
+                    };
+                    self.resolve(req_msg_id, result).await;
                 }
-                0x3477_73c5 => {
-                    // pong
-                    if let Ok(Pong::Pong { msg_id, .. }) = Pong::from_bytes(&body) {
-                        self.resolve(msg_id, Ok(body.clone())).await;
-                    }
+            }
+            0x3477_73c5 => {
+                // pong
+                if let Ok(Pong::Pong { msg_id, .. }) = Pong::from_bytes(&body) {
+                    self.resolve(msg_id, Ok(body.clone())).await;
                 }
-                0xedab_447b | 0xa7ef_f811 => {
-                    // bad_server_salt / bad_msg_notification
-                    if let Ok(notification) = BadMsgNotification::from_bytes(&body) {
-                        match notification {
-                            BadMsgNotification::BadServerSalt {
+            }
+            0xedab_447b | 0xa7ef_f811 => {
+                // bad_server_salt / bad_msg_notification
+                if let Ok(notification) = BadMsgNotification::from_bytes(&body) {
+                    match notification {
+                        BadMsgNotification::BadServerSalt {
+                            bad_msg_id,
+                            new_server_salt,
+                            ..
+                        } => {
+                            *self.inner.salt.lock().await = new_server_salt;
+                            self.resolve(
                                 bad_msg_id,
-                                new_server_salt,
-                                ..
-                            } => {
-                                *self.inner.salt.lock().await = new_server_salt;
-                                self.resolve(
-                                    bad_msg_id,
-                                    Err(SessionError::Malformed("bad_server_salt".to_owned())),
-                                )
-                                .await;
-                            }
-                            BadMsgNotification::BadMsgNotification { bad_msg_id, .. } => {
-                                self.resolve(
-                                    bad_msg_id,
-                                    Err(SessionError::Malformed("bad_msg_notification".to_owned())),
-                                )
-                                .await;
-                            }
+                                Err(SessionError::Malformed("bad_server_salt".to_owned())),
+                            )
+                            .await;
+                        }
+                        BadMsgNotification::BadMsgNotification { bad_msg_id, .. } => {
+                            self.resolve(
+                                bad_msg_id,
+                                Err(SessionError::Malformed("bad_msg_notification".to_owned())),
+                            )
+                            .await;
                         }
                     }
                 }
-                0xae50_0895 => {
-                    // future_salts, routed by req_msg_id inside the body
-                    if let Ok(salts) = mgngram_tl::core::FutureSalts::from_bytes(&body) {
-                        self.resolve(salts.req_msg_id, Ok(body.clone())).await;
-                    }
+            }
+            0xae50_0895 => {
+                // future_salts, routed by req_msg_id inside the body
+                if let Ok(salts) = mgngram_tl::core::FutureSalts::from_bytes(&body) {
+                    self.resolve(salts.req_msg_id, Ok(body.clone())).await;
                 }
-                0x9ec2_0908 => {
-                    // new_session_created#9ec20908 first_msg_id:long
-                    // unique_id:long server_salt:long. Adopt the salt
-                    // the server issued for this session; ignoring it
-                    // leaves later sends on a stale salt.
-                    if body.len() >= 28 {
-                        let server_salt =
-                            i64::from_le_bytes(body[20..28].try_into().unwrap_or([0; 8]));
-                        *self.inner.salt.lock().await = server_salt;
-                    }
+            }
+            0x9ec2_0908 => {
+                // new_session_created#9ec20908 first_msg_id:long
+                // unique_id:long server_salt:long. Adopt the salt
+                // the server issued for this session; ignoring it
+                // leaves later sends on a stale salt.
+                if body.len() >= 28 {
+                    let server_salt = i64::from_le_bytes(body[20..28].try_into().unwrap_or([0; 8]));
+                    *self.inner.salt.lock().await = server_salt;
                 }
-                0x62d6_b459 => {
-                    // msgs_ack: no waiter
-                }
-                _ => {
-                    let _ = updates.send(body);
-                }
+            }
+            0x62d6_b459 => {
+                // msgs_ack: no waiter
+            }
+            _ => {
+                let _ = updates.send(body);
             }
         }
     }
@@ -691,7 +779,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let (session, mut updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -724,7 +812,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let (session, mut updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -754,7 +842,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let (session, _updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -790,6 +878,12 @@ mod tests {
     /// A session against a local listener that accepts and then holds
     /// the socket open until released, so no reply ever arrives.
     async fn held_session() -> (Session, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        held_session_with_offset(Some(0.0)).await
+    }
+
+    async fn held_session_with_offset(
+        time_offset: Option<f64>,
+    ) -> (Session, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (release, released) = oneshot::channel::<()>();
@@ -801,7 +895,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset,
         };
         let (session, _updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -901,7 +995,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let (session, mut updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -988,7 +1082,7 @@ mod tests {
         let auth = AuthKey {
             key: [7; 256],
             server_salt: 0,
-            time_offset: 0.0,
+            time_offset: Some(0.0),
         };
         let (session, _updates_rx) = Session::connect_with_auth_key(
             (&address.ip().to_string(), address.port()),
@@ -1065,6 +1159,15 @@ mod tests {
         .to_bytes()
     }
 
+    /// A server-shaped `msg_id` (current timestamp in the high
+    /// bits, odd low bits) so dispatch tests pass the replay and
+    /// time-window checks wired into `handle_message`.
+    fn server_msg_id(n: i64) -> i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let now = now_seconds() as i64;
+        (now << 32) | (n * 4 + 1)
+    }
+
     fn rpc_result_body(req_msg_id: i64, result: &[u8]) -> Vec<u8> {
         RpcResult::RpcResult {
             req_msg_id,
@@ -1117,7 +1220,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 100,
+                    msg_id: server_msg_id(100),
                     seq_no: 1,
                     body: RawObject(body),
                 },
@@ -1146,14 +1249,14 @@ mod tests {
         let receiver = register_waiter(&session, 777).await;
         let inner = MsgContainer {
             messages: vec![Message {
-                msg_id: 200,
+                msg_id: server_msg_id(200),
                 seq_no: 1,
                 body: RawObject(rpc_result_body(777, &[1, 2, 3, 4])),
             }],
         };
         let outer = MsgContainer {
             messages: vec![Message {
-                msg_id: 201,
+                msg_id: server_msg_id(201),
                 seq_no: 0,
                 body: RawObject(inner.to_bytes()),
             }],
@@ -1161,7 +1264,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 202,
+                    msg_id: server_msg_id(202),
                     seq_no: 0,
                     body: RawObject(outer.to_bytes()),
                 },
@@ -1178,7 +1281,7 @@ mod tests {
         let receiver = register_waiter(&session, 888).await;
         let container = MsgContainer {
             messages: vec![Message {
-                msg_id: 300,
+                msg_id: server_msg_id(300),
                 seq_no: 1,
                 body: RawObject(rpc_result_body(888, &[5, 6, 7, 8])),
             }],
@@ -1186,7 +1289,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 301,
+                    msg_id: server_msg_id(301),
                     seq_no: 0,
                     body: RawObject(gzip_packed_body(&container.to_bytes())),
                 },
@@ -1219,7 +1322,7 @@ mod tests {
         session
             .handle_message(
                 Message {
-                    msg_id: 400,
+                    msg_id: server_msg_id(400),
                     seq_no: 1,
                     body: RawObject(body),
                 },
@@ -1285,12 +1388,12 @@ mod tests {
             body: RawObject(gzip_packed_body(&inner)),
         };
         let container = MsgContainer {
-            messages: vec![child(500), child(501)],
+            messages: vec![child(server_msg_id(500)), child(server_msg_id(501))],
         };
         session
             .handle_message(
                 Message {
-                    msg_id: 502,
+                    msg_id: server_msg_id(502),
                     seq_no: 0,
                     body: RawObject(container.to_bytes()),
                 },
@@ -1308,6 +1411,222 @@ mod tests {
             total as u64 <= MAX_DECOMPRESSED_SIZE + 1024 * 1024,
             "children of one packet expanded past the shared budget: {total} bytes"
         );
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replayed_and_out_of_window_server_messages_are_dropped() {
+        // Issue #23 item 6 wiring: the same server msg_id routed
+        // twice must deliver once, and an id stamped outside the
+        // accepted window must not deliver at all.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+        let message = |msg_id| Message {
+            msg_id,
+            seq_no: 0,
+            body: RawObject(body.clone()),
+        };
+        let repeated = server_msg_id(600);
+        session.handle_message(message(repeated), &updates_tx).await;
+        session.handle_message(message(repeated), &updates_tx).await;
+        #[allow(clippy::cast_possible_truncation)]
+        let stale = ((now_seconds() as i64 - 3600) << 32) | 1;
+        session.handle_message(message(stale), &updates_tx).await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1, "replay and stale ids must drop");
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replayed_container_child_is_dropped() {
+        // A fresh outer container id must not smuggle a child id
+        // that was already routed.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+        let child = server_msg_id(701);
+        let wrap = |outer| Message {
+            msg_id: server_msg_id(outer),
+            seq_no: 0,
+            body: RawObject(
+                MsgContainer {
+                    messages: vec![Message {
+                        msg_id: child,
+                        seq_no: 0,
+                        body: RawObject(body.clone()),
+                    }],
+                }
+                .to_bytes(),
+            ),
+        };
+        session.handle_message(wrap(700), &updates_tx).await;
+        session.handle_message(wrap(702), &updates_tx).await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1, "replayed child must drop");
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn old_child_in_fresh_container_is_delivered_once() {
+        // MTProto permits an old message resent inside a container
+        // with a fresh identifier: freshness applies to the
+        // envelope, replay protection to the child.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x3333_3333u32.to_le_bytes());
+        #[allow(clippy::cast_possible_truncation)]
+        let old_child = ((now_seconds() as i64 - 3600) << 32) | 1;
+        let wrap = |outer| Message {
+            msg_id: server_msg_id(outer),
+            seq_no: 0,
+            body: RawObject(
+                MsgContainer {
+                    messages: vec![Message {
+                        msg_id: old_child,
+                        seq_no: 0,
+                        body: RawObject(body.clone()),
+                    }],
+                }
+                .to_bytes(),
+            ),
+        };
+        session.handle_message(wrap(710), &updates_tx).await;
+        session.handle_message(wrap(711), &updates_tx).await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1, "old child delivers once, replay drops");
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restored_session_bootstraps_offset_and_recovers_salt() {
+        // A restored auth key knows no time offset. With the server
+        // 60 seconds ahead, the first authenticated packet must
+        // bootstrap the offset instead of being dropped by the
+        // future window, and bad_server_salt recovery must reach
+        // its handler so invoke can retry with the offered salt.
+        let (session, release, server) = held_session_with_offset(None).await;
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        #[allow(clippy::cast_possible_truncation)]
+        let server_now = now_seconds() as i64 + 60;
+        let at = |seconds: i64, n: i64| (seconds << 32) | (n * 4 + 1);
+        let waiter = register_waiter(&session, 4242).await;
+        session
+            .handle_message(
+                Message {
+                    msg_id: at(server_now, 720),
+                    seq_no: 0,
+                    body: RawObject(
+                        BadMsgNotification::BadServerSalt {
+                            bad_msg_id: 4242,
+                            bad_msg_seqno: 0,
+                            error_code: 48,
+                            new_server_salt: 99,
+                        }
+                        .to_bytes(),
+                    ),
+                },
+                &updates_tx,
+            )
+            .await;
+        let resolved = waiter.await.expect("waiter resolved");
+        assert!(
+            matches!(resolved, Err(SessionError::Malformed(ref m)) if m == "bad_server_salt"),
+            "bad_server_salt must reach the recovery handler: {resolved:?}"
+        );
+        assert_eq!(*session.inner.salt.lock().await, 99);
+        let offset = session
+            .inner
+            .time_offset
+            .lock()
+            .await
+            .expect("offset bootstrapped");
+        assert!((offset - 60.0).abs() < 2.0, "offset {offset}");
+        // Traffic stamped at server time now passes the window,
+        // and traffic an hour past server time still drops.
+        let mut body = vec![0u8; 8];
+        body[..4].copy_from_slice(&0x4444_4444u32.to_le_bytes());
+        let message = |msg_id| Message {
+            msg_id,
+            seq_no: 0,
+            body: RawObject(body.clone()),
+        };
+        session
+            .handle_message(message(at(server_now, 721)), &updates_tx)
+            .await;
+        session
+            .handle_message(message(at(server_now + 3600, 722)), &updates_tx)
+            .await;
+        let mut delivered = Vec::new();
+        while let Ok(body) = updates_rx.try_recv() {
+            delivered.push(body);
+        }
+        assert_eq!(delivered.len(), 1);
+        session.stop().await;
+        let _ = release.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_notification_resynchronizes_a_stale_offset() {
+        // With a known offset that no longer matches the server,
+        // an authenticated bad_msg_notification outside the window
+        // is preserved and re-synchronizes the offset instead of
+        // being dropped by the window it exists to repair.
+        let (session, release, server) = held_session().await;
+        let (updates_tx, _updates_rx) = mpsc::unbounded_channel();
+        #[allow(clippy::cast_possible_truncation)]
+        let server_now = now_seconds() as i64 + 600;
+        let waiter = register_waiter(&session, 4343).await;
+        session
+            .handle_message(
+                Message {
+                    msg_id: (server_now << 32) | 1,
+                    seq_no: 0,
+                    body: RawObject(
+                        BadMsgNotification::BadMsgNotification {
+                            bad_msg_id: 4343,
+                            bad_msg_seqno: 0,
+                            error_code: 16,
+                        }
+                        .to_bytes(),
+                    ),
+                },
+                &updates_tx,
+            )
+            .await;
+        let resolved = waiter.await.expect("waiter resolved");
+        assert!(
+            matches!(resolved, Err(SessionError::Malformed(ref m)) if m == "bad_msg_notification"),
+            "{resolved:?}"
+        );
+        let offset = session
+            .inner
+            .time_offset
+            .lock()
+            .await
+            .expect("offset known");
+        assert!((offset - 600.0).abs() < 2.0, "offset {offset}");
         session.stop().await;
         let _ = release.send(());
         server.await.unwrap();

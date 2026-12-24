@@ -104,10 +104,19 @@ pub const REPLAY_CACHE_CAPACITY: usize = 1024;
 /// The receive loop owns one guard per session and calls
 /// [`ReplayGuard::check_and_record`] for every unpacked message;
 /// wiring that call lives in `session/session.rs`.
+///
+/// Eviction does not reopen the replay window: the guard retains a
+/// floor at the highest evicted id and rejects every id at or below
+/// it, so an id forgotten by the bounded history is still refused
+/// while it sits inside the accepted time window. Ids above the
+/// floor may arrive out of order (container children do), and an
+/// unseen id at or below the floor is refused fail-closed, because
+/// bounded history cannot tell it from a forgotten replay.
 #[derive(Debug, Default)]
 pub struct ReplayGuard {
     seen: HashSet<i64>,
     order: VecDeque<i64>,
+    floor: i64,
 }
 
 impl ReplayGuard {
@@ -127,7 +136,7 @@ impl ReplayGuard {
         if msg_id <= 0 {
             return Err(UnpackError::NonPositiveMsgId);
         }
-        if self.seen.contains(&msg_id) {
+        if self.seen.contains(&msg_id) || msg_id <= self.floor {
             return Err(UnpackError::ReplayedMsgId);
         }
         self.seen.insert(msg_id);
@@ -136,6 +145,7 @@ impl ReplayGuard {
             && let Some(oldest) = self.order.pop_front()
         {
             self.seen.remove(&oldest);
+            self.floor = self.floor.max(oldest);
         }
         Ok(())
     }
@@ -404,14 +414,29 @@ mod tests {
             guard.check_and_record(-1),
             Err(UnpackError::NonPositiveMsgId)
         );
-        // The cache is bounded: after capacity newer ids, the oldest
-        // is evicted and may be recorded again.
+        // The cache is bounded, but eviction must not reopen the
+        // replay window: after capacity newer ids, the oldest ids
+        // are forgotten by the set yet still rejected by the floor,
+        // and an unseen id below the floor is refused fail-closed.
         for i in 0..REPLAY_CACHE_CAPACITY {
             #[allow(clippy::cast_possible_wrap)]
             let id = 1_000_000 + (i as i64) * 2 + 1;
             assert_eq!(guard.check_and_record(id), Ok(()));
         }
-        assert_eq!(guard.check_and_record(101), Ok(()));
+        assert_eq!(
+            guard.check_and_record(101),
+            Err(UnpackError::ReplayedMsgId),
+            "a forgotten id must stay rejected"
+        );
+        assert_eq!(
+            guard.check_and_record(99),
+            Err(UnpackError::ReplayedMsgId),
+            "an unseen id below the floor is refused fail-closed"
+        );
+        // Out-of-order ids above the floor still record: container
+        // children are not required to arrive in id order.
+        assert_eq!(guard.check_and_record(3_000_003), Ok(()));
+        assert_eq!(guard.check_and_record(3_000_001), Ok(()));
     }
 
     #[test]
