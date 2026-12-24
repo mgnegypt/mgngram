@@ -82,7 +82,7 @@ pub struct ClientConfig {
     pub skip_updates: bool,
     /// Declared reconnection backoff schedule and attempt limit.
     pub reconnect: ReconnectPolicy,
-    /// FloodWait seconds at or below which invoke sleeps and retries
+    /// `FloodWait` seconds at or below which invoke sleeps and retries
     /// (Kurigram's `sleep_threshold`, default 10).
     pub sleep_threshold: u64,
 }
@@ -338,12 +338,19 @@ pub struct MemberCacheInvalidation {
 /// forever on a server that keeps answering with holes.
 pub const MAX_DIFFERENCE_ROUNDS: usize = 3;
 
-/// Most FloodWait sleeps one invoke performs before returning the
+/// Most `FloodWait` sleeps one invoke performs before returning the
 /// named RPC error. Declared bound: invoke never loops forever.
 pub const MAX_FLOOD_WAIT_RETRIES: u32 = 3;
 
 /// Parses `FLOOD_WAIT_<seconds>` (and the premium variant) from an RPC
 /// error message; anything else is not a flood wait.
+fn clamp_cursor(have: Option<i32>, got: Option<i32>) -> Option<i32> {
+    match (have, got) {
+        (Some(have), Some(got)) => Some(have.max(got)),
+        (have, got) => got.or(have),
+    }
+}
+
 fn flood_wait_seconds(message: &str) -> Option<u64> {
     message
         .strip_prefix("FLOOD_WAIT_")
@@ -1932,18 +1939,12 @@ impl<S: Storage + Send + 'static> Client<S> {
                 let before = stream.state;
                 // Confirmed cursors never regress (issue #26 item 12):
                 // every field clamps monotonically like date already did.
-                fn clamp(have: Option<i32>, got: Option<i32>) -> Option<i32> {
-                    match (have, got) {
-                        (Some(have), Some(got)) => Some(have.max(got)),
-                        (have, got) => got.or(have),
-                    }
-                }
                 let merged = UpdateState {
                     id: state.id,
-                    pts: clamp(before.pts, state.pts),
-                    qts: clamp(before.qts, state.qts),
-                    date: clamp(before.date, state.date),
-                    seq: clamp(before.seq, state.seq),
+                    pts: clamp_cursor(before.pts, state.pts),
+                    qts: clamp_cursor(before.qts, state.qts),
+                    date: clamp_cursor(before.date, state.date),
+                    seq: clamp_cursor(before.seq, state.seq),
                 };
                 stream.state = merged;
                 if let Err(error) = storage.set_update_states(&[merged]) {
