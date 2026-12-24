@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 use std::io;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -69,6 +70,18 @@ impl Proxy {
     }
 }
 
+/// Bound for one whole connect attempt: TCP connect plus the proxy or
+/// fake-TLS handshake. A stalled proxy or slowloris peer must not hang
+/// `connect()` (and with it auth key creation) forever (issue #25).
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn timed_out(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("{what} timed out after {CONNECT_TIMEOUT:?}"),
+    )
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
@@ -80,6 +93,20 @@ fn invalid(message: &str) -> io::Error {
 ///
 /// Returns an I/O error when the proxy connection or handshake fails.
 pub async fn connect_via_proxy(proxy: &Proxy, destination: (&str, u16)) -> io::Result<TcpStream> {
+    connect_via_proxy_with_timeout(proxy, destination, CONNECT_TIMEOUT).await
+}
+
+async fn connect_via_proxy_with_timeout(
+    proxy: &Proxy,
+    destination: (&str, u16),
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    tokio::time::timeout(timeout, connect_via_proxy_inner(proxy, destination))
+        .await
+        .map_err(|_| timed_out("proxy connect"))?
+}
+
+async fn connect_via_proxy_inner(proxy: &Proxy, destination: (&str, u16)) -> io::Result<TcpStream> {
     let (host, port) = proxy.address();
     let mut stream = TcpStream::connect((host, port)).await?;
     match proxy {
@@ -304,6 +331,34 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_proxy_handshake_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let proxy = Proxy::Socks5 {
+            hostname: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            connect_via_proxy_with_timeout(
+                &proxy,
+                ("127.0.0.1", 443),
+                std::time::Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("stalled proxy handshake must not hang connect");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        server.abort();
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {
