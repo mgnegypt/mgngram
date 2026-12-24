@@ -17,6 +17,7 @@ pub mod service;
 pub mod user;
 
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use content::{FormattedText, MessageContent, Widget};
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,
     EphemeralReceiver, ExternalReplyInfo, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup,
@@ -35,7 +36,6 @@ pub use media_extra2::{
     Checklist, ChecklistTask, Giveaway, GiveawayWinners, PaidMediaInfo, PaidMediaItem,
     PaidMediaPreview,
 };
-pub use content::{FormattedText, MessageContent, Widget};
 pub use message::Message;
 pub use service::ServiceAction;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};

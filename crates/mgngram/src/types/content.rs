@@ -121,6 +121,10 @@ impl FormattedText {
     /// Rebuild the raw constructor, preserving a received `raw`
     /// whole. Hand-built entities that cannot be named in raw TL
     /// surface the entity conversion error instead of being dropped.
+    ///
+    /// # Errors
+    /// Returns the entity conversion error for a hand-built entity
+    /// that cannot be named in raw TL.
     pub fn to_raw(&self) -> Result<RawTextWithEntities, String> {
         if let Some(raw) = &self.raw {
             return Ok((**raw).clone());
