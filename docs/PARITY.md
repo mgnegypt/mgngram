@@ -687,12 +687,12 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InlineQueryResultVenue`
 - [ ] `InlineQueryResultVideo`
 - [ ] `InlineQueryResultVoice`
-- [ ] `InputChatPhoto`
-- [ ] `InputChatPhotoPrevious`
-- [ ] `InputChatPhotoStatic`
-- [ ] `InputChatPhotoAnimation`
-- [ ] `InputChecklist`
-- [ ] `InputContactMessageContent`
+- [x] `InputChatPhoto`
+- [x] `InputChatPhotoPrevious`
+- [x] `InputChatPhotoStatic`
+- [x] `InputChatPhotoAnimation`
+- [x] `InputChecklist`
+- [x] `InputContactMessageContent`
 - [x] `InputCredentials`
 - [x] `InputCredentialsApplePay`
 - [x] `InputCredentialsGooglePay`
@@ -702,7 +702,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputInvoiceMessage`
 - [x] `InputInvoiceMessageContent`
 - [x] `InputInvoiceName`
-- [ ] `InputLocationMessageContent`
+- [x] `InputLocationMessageContent`
 - [ ] `InputMedia`
 - [ ] `InputMediaAnimation`
 - [ ] `InputMediaAudio`
@@ -715,8 +715,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputMediaVenue`
 - [ ] `InputMediaVideo`
 - [ ] `InputMediaVoiceNote`
-- [ ] `InputMessageContent`
-- [ ] `InputPhoneContact`
+- [x] `InputMessageContent`
+- [x] `InputPhoneContact`
 - [ ] `InputPollMedia`
 - [ ] `InputPollOption`
 - [ ] `InputPollOptionMedia`
@@ -764,8 +764,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputRichMessageMedia`
 - [ ] `InputSharedWidgetMessageContent`
 - [ ] `InputSticker`
-- [ ] `InputTextMessageContent`
-- [ ] `InputVenueMessageContent`
+- [x] `InputTextMessageContent`
+- [x] `InputVenueMessageContent`
 - [ ] `InputWidgetMessageContent`
 - [ ] `List`
 - [x] `Animation`
@@ -836,7 +836,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `GiveawayCreated`
 - [ ] `GiveawayPrizeStars`
 - [x] `GiveawayWinners`
-- [ ] `InputChecklistTask`
+- [x] `InputChecklistTask`
 - [x] `Invoice`
 - [x] `LinkPreviewOptions`
 - [ ] `LivePhoto`
