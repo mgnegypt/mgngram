@@ -9,21 +9,34 @@ Kurigram هي هي، إعادة كتابة من الصفر بلغة Rust، بك�
 
 ## الحالة
 
-المرحلة 0 و1 و2 خلصوا: الريبو اتمسح وبدأ على نضافة، واتعمل حصر كامل للي هيتنقل،
-ومولد كود TL بيطلع كل الـ types والـ functions بـ serialization ثنائية مختبرة
-بـ 1665 اختبار، والتشفير والنقل والبروكسيات شغالين ومختبَرين. المكتبة لسه مش قابلة للاستخدام كعميل
-Telegram؛ ده بيتبني مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند
-بيتعلم عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
+المراحل 0 ل4 خلصت واتدمجت على `main`: حصر كامل للي هيتنقل، ومولد كود TL
+بيطلع كل الـ types والـ functions بـ serialization ثنائية مختبرة، والتشفير
+والنقل والبروكسيات، والجلسة والمصادقة، وتخزين الجلسة والـupdates
+والـdispatcher والـhandlers والـfilters، وربط العميل والـcatch-up وإعادة
+الاتصال. الإثبات الحي تم ببوت الاختبار: get_me ورسالة ورد واستدراك رسالة
+اتبعتت أثناء الإيقاف من غير إعادة تسليم اللي قبلها.
 
-تدقيق Issues رقم 22 ل26 شغال على دفعات معلنة، ودفعة باقي رقم 26
-بنود 11 و12 في PR رقم 44: `me_username` بيترجع بعد restart من كاش
-peers ففلاتر `/cmd@BotUsername` تشتغل، و`ChannelForbidden` الـsupergroup
-بيفضل supergroup في الفلاتر، وcursors الـdifference ما بترجعش لورا،
-و`invoke` بيستنى FloodWait لحد `sleep_threshold` (الافتراضي 10 ثواني)
-بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة ويعيد
-المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن وconnect الجاري
-بيتلغي بـstop. الاختبارات 1947. اللي لسه معلن: `linked_channel` محتاج
-ChatFull من methods المرحلة 6، وقناة updates المحدودة في دفعة الجلسة.
+المرحلة 5 شغالة: الـenums وأخطاء RPC والـparser وfile_id ودفعات types
+من 1 ل6 اتدمجت، وPR رقم 28 بتاع Story محجوز لحد ما تدقيق Issues رقم
+22 ل26 يخلص. دفعات التدقيق اتدمجت لحد PR رقم 43، وباقي رقم 26 شغال في
+PR رقم 44 و45، والـIssues الخمسة لسه مفتوحة رسميا لحد التحقق والإغلاق.
+
+دفعة باقي رقم 26 بنود 11 و12 في PR رقم 44 (لسه ما اتدمجش):
+`me_username` بيترجع بعد restart من كاش peers ففلاتر
+`/cmd@BotUsername` تشتغل، و`ChannelForbidden` الـsupergroup بيفضل
+supergroup في الفلاتر، وcursors الـdifference ما بترجعش لورا،
+و`invoke` بيستنى FloodWait لحد `sleep_threshold` (الافتراضي 10
+ثواني) بحد 3 محاولات، و303 DC migrate أثناء connect بينقل الجلسة
+ويعيد المحاولة مرة، وdisconnect وstop محميين من اتصال متزامن
+وconnect الجاري بيتلغي بـstop. الاختبارات على فرع الـPR وصلت 1947.
+اللي لسه معلن: `linked_channel` محتاج ChatFull من methods المرحلة
+6، وقناة updates المحدودة في PR رقم 45.
+
+عند `main` رقم `ba3d7cf` (2026-12-24): CI run رقم 51574814641 أخضر على
+ubuntu-26.04 وAnnotations صفر و**1944 اختبار** ناجح. المكتبة لسه مش
+كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
+بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
+عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
 
 ## أرقام الهدف
 
