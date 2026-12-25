@@ -1008,7 +1008,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `BusinessWeeklyOpen`
 - [ ] `BusinessWorkingHours`
 - [ ] `Chat`
-- [ ] `ChatAdminWithInviteLinks`
+- [x] `ChatAdminWithInviteLinks`
 - [x] `ChatAdministratorRights`
 - [ ] `ChatEvent`
 - [ ] `ChatEventAction`
@@ -1067,16 +1067,16 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ChatEventActionForumTopicPinned`
 - [ ] `ChatEventLogFilters`
 - [ ] `ChatFolderInviteLinkInfo`
-- [ ] `ChatInviteLink`
-- [ ] `ChatJoinRequest`
-- [ ] `ChatJoinResult`
-- [ ] `ChatJoinResultSuccess`
-- [ ] `ChatJoinResultRequestSent`
-- [ ] `ChatJoinResultGuardBotApprovalRequired`
-- [ ] `ChatJoinResultDeclined`
-- [ ] `ChatJoiner`
-- [ ] `ChatMember`
-- [ ] `ChatMemberUpdated`
+- [x] `ChatInviteLink`
+- [x] `ChatJoinRequest`
+- [x] `ChatJoinResult`
+- [x] `ChatJoinResultSuccess`
+- [x] `ChatJoinResultRequestSent`
+- [x] `ChatJoinResultGuardBotApprovalRequired`
+- [x] `ChatJoinResultDeclined`
+- [x] `ChatJoiner`
+- [x] `ChatMember`
+- [x] `ChatMemberUpdated`
 - [x] `ChatPermissions`
 - [ ] `ChatPhoto`
 - [ ] `ChatPhotoSticker`
@@ -1100,7 +1100,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `EmojiType`
 - [ ] `EmojiTypeEmoji`
 - [ ] `EmojiTypeCustomEmoji`
-- [ ] `FailedToAddMember`
+- [x] `FailedToAddMember`
 - [ ] `Folder`
 - [ ] `FolderInviteLink`
 - [ ] `FoundContacts`

@@ -34,7 +34,7 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
-عند `main` رقم `cf7b35e` (2026-12-25) بعد دمج PR رقم 52
+عند `main` رقم `919a1ba` بعد دمج PR رقم 52
 (دفعة types رقم 12: BotCommand وBotCommandScope وMenuButton
 وCallbackQuery) وPR رقم 53 (دفعة types رقم 13: أنواع
 InputPrivacyRule) وPR رقم 51 (كشف `subscription_period` على
@@ -42,8 +42,11 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وStars)، ودفعة types رقم 14 (أنواع InputCredentials
 وInputInvoice وInputInvoiceMessageContent) اتدمجت في PR رقم 54،
 ودفعة types رقم 15 (أنواع InputChatPhoto وInputChecklist
-وInputMessageContent وInputPhoneContact) اتدمجت في PR رقم 55، ودفعة types رقم 16 (عائلة InputMedia) مفتوحة للمراجعة وموافقة الدمج: **1999 اختبار** ناجح محليًا
-قبل CI. المكتبة لسه مش
+وInputMessageContent وInputPhoneContact) اتدمجت في PR رقم 55،
+ودفعة types رقم 10 (أنواع chats/members: ChatMember
+وChatMemberUpdated وChatInviteLink وChatJoinRequest
+وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
+وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types رقم 16 (عائلة InputMedia) مفتوحة للمراجعة وموافقة الدمج في PR رقم 57: **2005 اختبار** ناجح محليًا قبل CI على فرع دفعة 16. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
