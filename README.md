@@ -52,7 +52,7 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وMediaArea وLivePhoto وStoryView وStoriesStealthMode
 وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
 اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
-وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59،
+وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59، ودفعة types رقم 19 (عائلة InputRichBlock) في PR رقم 60 مفتوحة للمراجعة، و2039 اختبار محليًا على فرعها،
 ودفعة types رقم 19 (عائلة InputRichBlock الستة والعشرون)
 مفتوحة للمراجعة وموافقة الدمج، وعدد الاختبارات بيتحقق منه
 CI على فرع دفعة 19. المكتبة لسه مش

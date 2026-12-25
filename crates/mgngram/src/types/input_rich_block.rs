@@ -21,7 +21,7 @@
 
 use crate::types::Location;
 use mgngram_tl::generated::types::{
-    GeoPoint as RawGeoPoint, InputDocument as RawInputDocument, InputGeoPoint as RawInputGeoPoint,
+    InputDocument as RawInputDocument, InputGeoPoint as RawInputGeoPoint,
     InputPhoto as RawInputPhoto, PageBlock as RawPageBlock, PageButton as RawPageButton,
     PageCaption as RawPageCaption, PageListItem as RawPageListItem,
     PageListOrderedItem as RawPageListOrderedItem, PageTableCell as RawPageTableCell,
@@ -29,12 +29,14 @@ use mgngram_tl::generated::types::{
 };
 
 /// Kurigram's `RichText._write`: absent text writes `TextEmpty`.
+#[allow(clippy::unnecessary_box_returns)] // TL fields are boxed.
 fn write_text(text: Option<&RawRichText>) -> Box<RawRichText> {
     Box::new(text.cloned().unwrap_or(RawRichText::TextEmpty))
 }
 
 /// Kurigram's `_write_caption`: an absent caption writes empty text
 /// and credit.
+#[allow(clippy::unnecessary_box_returns)] // TL fields are boxed.
 fn write_caption(caption: Option<&RawPageCaption>) -> Box<RawPageCaption> {
     Box::new(caption.cloned().unwrap_or(RawPageCaption::PageCaption {
         text: Box::new(RawRichText::TextEmpty),
@@ -69,16 +71,28 @@ fn parse_flag(flag: bool) -> Option<bool> {
     flag.then_some(true)
 }
 
+#[allow(clippy::vec_box)] // TL vectors hold boxed blocks.
 fn write_blocks(
     blocks: &[InputRichBlock],
     photos: &mut Vec<RawInputPhoto>,
     documents: &mut Vec<RawInputDocument>,
 ) -> Result<Option<Vec<Box<RawPageBlock>>>, String> {
+    let photos_len = photos.len();
+    let documents_len = documents.len();
     let mut written = Vec::with_capacity(blocks.len());
     for block in blocks {
-        match block.to_raw(photos, documents)? {
-            Some(raw) => written.push(Box::new(raw)),
-            None => return Ok(None),
+        match block.to_raw(photos, documents) {
+            Ok(Some(raw)) => written.push(Box::new(raw)),
+            Ok(None) => {
+                photos.truncate(photos_len);
+                documents.truncate(documents_len);
+                return Ok(None);
+            }
+            Err(error) => {
+                photos.truncate(photos_len);
+                documents.truncate(documents_len);
+                return Err(error);
+            }
         }
     }
     Ok(Some(written))
@@ -489,12 +503,23 @@ impl InputRichBlockList {
             .items
             .iter()
             .any(|item| item.value.is_some() || item.r#type.is_some());
+        let photos_len = photos.len();
+        let documents_len = documents.len();
         if ordered {
             let mut items = Vec::with_capacity(self.items.len());
             for item in &self.items {
-                match item.to_raw_ordered_item(photos, documents)? {
-                    Some(raw) => items.push(Box::new(raw)),
-                    None => return Ok(None),
+                match item.to_raw_ordered_item(photos, documents) {
+                    Ok(Some(raw)) => items.push(Box::new(raw)),
+                    Ok(None) => {
+                        photos.truncate(photos_len);
+                        documents.truncate(documents_len);
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        photos.truncate(photos_len);
+                        documents.truncate(documents_len);
+                        return Err(error);
+                    }
                 }
             }
             Ok(Some(RawPageBlock::PageBlockOrderedList {
@@ -506,9 +531,18 @@ impl InputRichBlockList {
         } else {
             let mut items = Vec::with_capacity(self.items.len());
             for item in &self.items {
-                match item.to_raw_item(photos, documents)? {
-                    Some(raw) => items.push(Box::new(raw)),
-                    None => return Ok(None),
+                match item.to_raw_item(photos, documents) {
+                    Ok(Some(raw)) => items.push(Box::new(raw)),
+                    Ok(None) => {
+                        photos.truncate(photos_len);
+                        documents.truncate(documents_len);
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        photos.truncate(photos_len);
+                        documents.truncate(documents_len);
+                        return Err(error);
+                    }
                 }
             }
             Ok(Some(RawPageBlock::PageBlockList { items }))
@@ -1205,12 +1239,12 @@ impl InputRichBlock {
                 text: Some(text.clone()),
                 raw: Some(Box::new(raw)),
             }),
-            R::PageBlockHeading1 { text } => Self::heading(text, 1, raw),
-            R::PageBlockHeading2 { text } => Self::heading(text, 2, raw),
-            R::PageBlockHeading3 { text } => Self::heading(text, 3, raw),
-            R::PageBlockHeading4 { text } => Self::heading(text, 4, raw),
-            R::PageBlockHeading5 { text } => Self::heading(text, 5, raw),
-            R::PageBlockHeading6 { text } => Self::heading(text, 6, raw),
+            R::PageBlockHeading1 { text } => Self::heading(&text.clone(), 1, raw),
+            R::PageBlockHeading2 { text } => Self::heading(&text.clone(), 2, raw),
+            R::PageBlockHeading3 { text } => Self::heading(&text.clone(), 3, raw),
+            R::PageBlockHeading4 { text } => Self::heading(&text.clone(), 4, raw),
+            R::PageBlockHeading5 { text } => Self::heading(&text.clone(), 5, raw),
+            R::PageBlockHeading6 { text } => Self::heading(&text.clone(), 6, raw),
             R::PageBlockPreformatted { text, language } => {
                 Self::Preformatted(InputRichBlockPreformatted {
                     text: Some(text.clone()),
@@ -1452,9 +1486,9 @@ impl InputRichBlock {
         }
     }
 
-    fn heading(text: &Box<RawRichText>, size: i32, raw: RawPageBlock) -> Self {
+    fn heading(text: &RawRichText, size: i32, raw: RawPageBlock) -> Self {
         Self::SectionHeading(InputRichBlockSectionHeading {
-            text: Some(text.clone()),
+            text: Some(Box::new(text.clone())),
             size,
             raw: Some(Box::new(raw)),
         })
@@ -1645,7 +1679,9 @@ mod tests {
                         assert!(*checkbox);
                         assert!(!checked);
                     }
-                    other => panic!("expected blocks item, got {other:?}"),
+                    other @ RawPageListItem::PageListItemText { .. } => {
+                        panic!("expected blocks item, got {other:?}")
+                    }
                 }
             }
             other => panic!("expected list, got {other:?}"),
@@ -1678,7 +1714,9 @@ mod tests {
                         assert_eq!(*value, Some(3));
                         assert_eq!(r#type.as_deref(), Some("a"));
                     }
-                    other => panic!("expected ordered blocks item, got {other:?}"),
+                    other @ RawPageListOrderedItem::PageListOrderedItemText { .. } => {
+                        panic!("expected ordered blocks item, got {other:?}")
+                    }
                 }
             }
             other => panic!("expected ordered list, got {other:?}"),
@@ -1834,7 +1872,9 @@ mod tests {
                         assert!((long - 31.25).abs() < f64::EPSILON);
                         assert_eq!(accuracy_radius, Some(10));
                     }
-                    other => panic!("expected geo point, got {other:?}"),
+                    other @ RawInputGeoPoint::InputGeoPointEmpty => {
+                        panic!("expected geo point, got {other:?}")
+                    }
                 }
             }
             other => panic!("expected map, got {other:?}"),
@@ -1860,6 +1900,30 @@ mod tests {
     }
 
     #[test]
+    fn failed_nested_write_rolls_back_media_accumulators() {
+        let resolved = InputRichBlock::Document(InputRichBlockDocument::new(input_document(21)));
+        let unresolved = InputRichBlock::Video(InputRichBlockVideo::default());
+        let collage = InputRichBlock::Collage(InputRichBlockCollage::new(vec![
+            resolved.clone(),
+            unresolved,
+        ]));
+        let mut photos = Vec::new();
+        let mut documents = Vec::new();
+        assert_eq!(collage.to_raw(&mut photos, &mut documents), Ok(None));
+        assert_eq!(photos.len(), 0);
+        assert_eq!(documents.len(), 0);
+
+        let resolved_collage = InputRichBlock::Collage(InputRichBlockCollage::new(vec![resolved]));
+        assert!(
+            resolved_collage
+                .to_raw(&mut photos, &mut documents)
+                .expect("write")
+                .is_some()
+        );
+        assert_eq!(documents.len(), 1);
+    }
+
+    #[test]
     fn media_blocks_append_resolved_media() {
         let mut photos = Vec::new();
         let mut documents = Vec::new();
@@ -1875,11 +1939,11 @@ mod tests {
                 r#loop,
                 spoiler,
                 video_id,
-                caption,
+                caption: caption_value,
             } => {
                 assert!(!autoplay && !r#loop && !spoiler);
                 assert_eq!(video_id, 11);
-                assert_eq!(*caption, caption("anim"));
+                assert_eq!(*caption_value, caption("anim"));
             }
             other => panic!("expected video block, got {other:?}"),
         }

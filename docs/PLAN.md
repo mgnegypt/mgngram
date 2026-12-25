@@ -30,7 +30,7 @@
   عند `main` رقم `230c53e`، ودفعة types رقم 19 (عائلة
   InputRichBlock الستة والعشرون: base وListItem وكل فروع
   PageBlock المسماة في Kurigram) مفتوحة للمراجعة وموافقة
-  الدمج، وعدد الاختبارات بيتحقق منه CI على فرع دفعة 19.
+  الدمج، و2039 اختبار محليًا على فرع دفعة 19.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell
