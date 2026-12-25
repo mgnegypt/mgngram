@@ -6,17 +6,15 @@
 
 ## الحالة الحالية (2026-12-25)
 
-- `main` عند `fae624e` بعد دمج PR رقم 54 (دفعة types رقم 14:
-  أنواع InputCredentials وInputInvoice وInputInvoiceMessageContent
-  التسعة) وPR رقم 52 (دفعة 12) وPR رقم 53 (دفعة 13) وPR رقم 51
-  وPR رقم 50 (دفعة 11). دفعة types رقم 15 (أنواع InputChatPhoto
-  وInputChecklist وInputMessageContent وInputPhoneContact) في PR
-  رقم 55 موافق على دمجها ومستنية الدمج، ودفعة types رقم 10
-  (أنواع chats/members: ChatMember وChatMemberUpdated
-  وChatInviteLink وChatJoinRequest وChatJoiner
-  وChatAdminWithInviteLinks وFailedToAddMember وعائلة
-  ChatJoinResult) مفتوحة للمراجعة وموافقة الدمج بالتوازي.
-  **1996 اختبار** ناجح محليًا (341 في mgngram و1652 في
+- `main` عند `cf7b35e` بعد دمج PR رقم 55 (دفعة types رقم 15:
+  أنواع InputChatPhoto وInputChecklist وInputMessageContent
+  وInputPhoneContact) وPR رقم 54 (دفعة 14) وPR رقم 52 (دفعة 12)
+  وPR رقم 53 (دفعة 13) وPR رقم 51 وPR رقم 50 (دفعة 11). دفعة
+  types رقم 10 (أنواع chats/members: ChatMember
+  وChatMemberUpdated وChatInviteLink وChatJoinRequest
+  وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
+  وعائلة ChatJoinResult) مفتوحة للمراجعة وموافقة الدمج بالتوازي.
+  **2004 اختبار** ناجح محليًا (349 في mgngram و1652 في
   mgngram-tl و3 wire) قبل CI على فرع دفعة 10. bound methods
   معلنة لمرحلة methods.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل

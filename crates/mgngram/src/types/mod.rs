@@ -11,6 +11,7 @@ pub mod bot;
 pub mod chat;
 pub mod chat_member;
 pub mod content;
+pub mod input_content;
 pub mod input_payments;
 pub mod interaction;
 pub mod media;
@@ -43,6 +44,11 @@ pub use chat_member::{
     FailedToAddMember,
 };
 pub use content::{FormattedText, MessageContent, Widget};
+pub use input_content::{
+    InputChatPhoto, InputChatPhotoAnimation, InputChatPhotoPrevious, InputChatPhotoStatic,
+    InputChecklist, InputChecklistTask, InputContactMessageContent, InputLocationMessageContent,
+    InputMessageContent, InputPhoneContact, InputTextMessageContent, InputVenueMessageContent,
+};
 pub use input_payments::{
     InputCredentials, InputCredentialsApplePay, InputCredentialsGooglePay, InputCredentialsNew,
     InputCredentialsSaved, InputInvoice, InputInvoiceMessage, InputInvoiceMessageContent,
