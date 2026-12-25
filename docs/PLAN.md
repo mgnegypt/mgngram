@@ -4,9 +4,9 @@
 مش على الذاكرة. قائمة البنود الكاملة في [PARITY.md](PARITY.md)، والبند ما
 بيتعلمش عليه غير لما يتنفذ ويتختبر.
 
-## الحالة الحالية (2026-12-24)
+## الحالة الحالية (2026-12-25)
 
-- `main` عند `fae624e` بعد دمج PR رقم 52 (دفعة types رقم 12:
+- `main` عند `cf7b35e` بعد دمج PR رقم 52 (دفعة types رقم 12:
   BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
   subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
   53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
@@ -16,9 +16,13 @@
   InputCredentials وInputInvoice وInputInvoiceMessageContent
   التسعة) اتدمجت في PR رقم 54، ودفعة types رقم 15 (أنواع
   InputChatPhoto وInputChecklist وInputMessageContent
-  وInputPhoneContact الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج.
-  **1995 اختبار** ناجح محليًا (340 في mgngram و1652 في
-  mgngram-tl و3 wire) قبل CI. bound methods وحقل matches معلنة
+  وInputPhoneContact الاثنا عشر) اتدمجت في PR رقم 55، ودفعة
+  types رقم 10 (أنواع chats/members: ChatMember
+  وChatMemberUpdated وChatInviteLink وChatJoinRequest
+  وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
+  وعائلة ChatJoinResult) في PR رقم 56 مفتوحة للمراجعة وموافقة
+  الدمج. **2004 اختبار** ناجح محليًا (349 في mgngram و1652 في
+  mgngram-tl و3 wire) قبل CI على فرع دفعة 10. bound methods وحقل matches معلنة
   لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
