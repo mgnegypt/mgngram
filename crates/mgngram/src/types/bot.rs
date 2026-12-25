@@ -526,7 +526,7 @@ impl MenuButton {
     }
 }
 
-fn resolve_user(users: &[Box<RawUser>], user_id: i64) -> Option<User> {
+pub(crate) fn resolve_user(users: &[Box<RawUser>], user_id: i64) -> Option<User> {
     users
         .iter()
         .find(|user| matches!(&***user, RawUser::User { id, .. } if *id == user_id))
@@ -594,7 +594,7 @@ fn parse_embedded_message(
 
 /// Kurigram's `pack_inline_message_id`: little-endian fields,
 /// urlsafe base64 without padding.
-fn pack_inline_message_id(msg_id: &RawInputBotInlineMessageID) -> String {
+pub(crate) fn pack_inline_message_id(msg_id: &RawInputBotInlineMessageID) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut packed = Vec::new();
     match msg_id {

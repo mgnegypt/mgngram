@@ -662,31 +662,31 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `WidgetQueryTypeSignData`
 - [ ] `WidgetQueryTypeSentTransaction`
 - [ ] `WidgetQueryWallet`
-- [ ] `ChosenInlineResult`
-- [ ] `InlineQuery`
-- [ ] `InlineQueryResult`
-- [ ] `InlineQueryResultAnimation`
-- [ ] `InlineQueryResultArticle`
-- [ ] `InlineQueryResultAudio`
-- [ ] `InlineQueryResultCachedAnimation`
-- [ ] `InlineQueryResultCachedAudio`
-- [ ] `InlineQueryResultCachedDocument`
-- [ ] `InlineQueryResultCachedGif`
-- [ ] `InlineQueryResultCachedMpeg4Gif`
-- [ ] `InlineQueryResultCachedPhoto`
-- [ ] `InlineQueryResultCachedSticker`
-- [ ] `InlineQueryResultCachedVideo`
-- [ ] `InlineQueryResultCachedVoice`
-- [ ] `InlineQueryResultContact`
-- [ ] `InlineQueryResultDocument`
-- [ ] `InlineQueryResultGame`
-- [ ] `InlineQueryResultGif`
-- [ ] `InlineQueryResultLocation`
-- [ ] `InlineQueryResultMpeg4Gif`
-- [ ] `InlineQueryResultPhoto`
-- [ ] `InlineQueryResultVenue`
-- [ ] `InlineQueryResultVideo`
-- [ ] `InlineQueryResultVoice`
+- [x] `ChosenInlineResult`
+- [x] `InlineQuery`
+- [x] `InlineQueryResult`
+- [x] `InlineQueryResultAnimation`
+- [x] `InlineQueryResultArticle`
+- [x] `InlineQueryResultAudio`
+- [x] `InlineQueryResultCachedAnimation`
+- [x] `InlineQueryResultCachedAudio`
+- [x] `InlineQueryResultCachedDocument`
+- [x] `InlineQueryResultCachedGif`
+- [x] `InlineQueryResultCachedMpeg4Gif`
+- [x] `InlineQueryResultCachedPhoto`
+- [x] `InlineQueryResultCachedSticker`
+- [x] `InlineQueryResultCachedVideo`
+- [x] `InlineQueryResultCachedVoice`
+- [x] `InlineQueryResultContact`
+- [x] `InlineQueryResultDocument`
+- [x] `InlineQueryResultGame`
+- [x] `InlineQueryResultGif`
+- [x] `InlineQueryResultLocation`
+- [x] `InlineQueryResultMpeg4Gif`
+- [x] `InlineQueryResultPhoto`
+- [x] `InlineQueryResultVenue`
+- [x] `InlineQueryResultVideo`
+- [x] `InlineQueryResultVoice`
 - [x] `InputChatPhoto`
 - [x] `InputChatPhotoPrevious`
 - [x] `InputChatPhotoStatic`
@@ -733,32 +733,32 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputPrivacyRuleDisallowChats`
 - [x] `InputPrivacyRuleDisallowContacts`
 - [x] `InputPrivacyRuleDisallowUsers`
-- [ ] `InputRichBlock`
-- [ ] `InputRichBlockListItem`
-- [ ] `InputRichBlockParagraph`
-- [ ] `InputRichBlockSectionHeading`
-- [ ] `InputRichBlockPreformatted`
-- [ ] `InputRichBlockFooter`
-- [ ] `InputRichBlockDivider`
-- [ ] `InputRichBlockMathematicalExpression`
-- [ ] `InputRichBlockAnchor`
-- [ ] `InputRichBlockList`
-- [ ] `InputRichBlockBlockQuotation`
-- [ ] `InputRichBlockExpandableBlockQuotation`
-- [ ] `InputRichBlockPullQuotation`
-- [ ] `InputRichBlockCollage`
-- [ ] `InputRichBlockSlideshow`
-- [ ] `InputRichBlockTable`
-- [ ] `InputRichBlockDetails`
-- [ ] `InputRichBlockMap`
-- [ ] `InputRichBlockButtons`
-- [ ] `InputRichBlockAnimation`
-- [ ] `InputRichBlockAudio`
-- [ ] `InputRichBlockDocument`
-- [ ] `InputRichBlockPhoto`
-- [ ] `InputRichBlockVideo`
-- [ ] `InputRichBlockVoiceNote`
-- [ ] `InputRichBlockThinking`
+- [x] `InputRichBlock`
+- [x] `InputRichBlockListItem`
+- [x] `InputRichBlockParagraph`
+- [x] `InputRichBlockSectionHeading`
+- [x] `InputRichBlockPreformatted`
+- [x] `InputRichBlockFooter`
+- [x] `InputRichBlockDivider`
+- [x] `InputRichBlockMathematicalExpression`
+- [x] `InputRichBlockAnchor`
+- [x] `InputRichBlockList`
+- [x] `InputRichBlockBlockQuotation`
+- [x] `InputRichBlockExpandableBlockQuotation`
+- [x] `InputRichBlockPullQuotation`
+- [x] `InputRichBlockCollage`
+- [x] `InputRichBlockSlideshow`
+- [x] `InputRichBlockTable`
+- [x] `InputRichBlockDetails`
+- [x] `InputRichBlockMap`
+- [x] `InputRichBlockButtons`
+- [x] `InputRichBlockAnimation`
+- [x] `InputRichBlockAudio`
+- [x] `InputRichBlockDocument`
+- [x] `InputRichBlockPhoto`
+- [x] `InputRichBlockVideo`
+- [x] `InputRichBlockVoiceNote`
+- [x] `InputRichBlockThinking`
 - [ ] `InputRichMessage`
 - [ ] `InputRichMessageContent`
 - [ ] `InputRichMessageMedia`

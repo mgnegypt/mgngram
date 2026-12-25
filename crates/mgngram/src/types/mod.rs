@@ -11,8 +11,10 @@ pub mod bot;
 pub mod chat;
 pub mod chat_member;
 pub mod content;
+pub mod inline;
 pub mod input_content;
 pub mod input_payments;
+pub mod input_rich_block;
 pub mod interaction;
 pub mod media;
 pub mod media_extra;
@@ -44,6 +46,16 @@ pub use chat_member::{
     FailedToAddMember,
 };
 pub use content::{FormattedText, MessageContent, Widget};
+pub use inline::{
+    ChosenInlineResult, InlineQuery, InlineQueryResult, InlineQueryResultAnimation,
+    InlineQueryResultArticle, InlineQueryResultAudio, InlineQueryResultCachedAnimation,
+    InlineQueryResultCachedAudio, InlineQueryResultCachedDocument, InlineQueryResultCachedGif,
+    InlineQueryResultCachedMpeg4Gif, InlineQueryResultCachedPhoto, InlineQueryResultCachedSticker,
+    InlineQueryResultCachedVideo, InlineQueryResultCachedVoice, InlineQueryResultContact,
+    InlineQueryResultDocument, InlineQueryResultGame, InlineQueryResultGif,
+    InlineQueryResultLocation, InlineQueryResultMpeg4Gif, InlineQueryResultPhoto,
+    InlineQueryResultVenue, InlineQueryResultVideo, InlineQueryResultVoice,
+};
 pub use input_content::{
     InputChatPhoto, InputChatPhotoAnimation, InputChatPhotoPrevious, InputChatPhotoStatic,
     InputChecklist, InputChecklistTask, InputContactMessageContent, InputLocationMessageContent,
@@ -53,6 +65,16 @@ pub use input_payments::{
     InputCredentials, InputCredentialsApplePay, InputCredentialsGooglePay, InputCredentialsNew,
     InputCredentialsSaved, InputInvoice, InputInvoiceMessage, InputInvoiceMessageContent,
     InputInvoiceName,
+};
+pub use input_rich_block::{
+    InputRichBlock, InputRichBlockAnchor, InputRichBlockAnimation, InputRichBlockAudio,
+    InputRichBlockBlockQuotation, InputRichBlockButtons, InputRichBlockCollage,
+    InputRichBlockDetails, InputRichBlockDivider, InputRichBlockDocument,
+    InputRichBlockExpandableBlockQuotation, InputRichBlockFooter, InputRichBlockList,
+    InputRichBlockListItem, InputRichBlockMap, InputRichBlockMathematicalExpression,
+    InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockPreformatted,
+    InputRichBlockPullQuotation, InputRichBlockSectionHeading, InputRichBlockSlideshow,
+    InputRichBlockTable, InputRichBlockThinking, InputRichBlockVideo, InputRichBlockVoiceNote,
 };
 pub use interaction::{
     CallbackGame, ChatReference, CopyTextButton, DisabledButton, EphemeralMessageParameters,

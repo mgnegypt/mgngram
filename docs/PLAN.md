@@ -25,10 +25,16 @@
   ودفعة types رقم 17 (أنواع stories/media: AreaPosition
   وMediaArea وLivePhoto وStoryView وStoriesStealthMode
   وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
-  مفتوحة للمراجعة وموافقة الدمج. **2007 اختبار** ناجح محليًا
-  (352 في mgngram و1652 في mgngram-tl و3 wire) قبل CI على
-  فرع دفعة 17. bound methods وحقل matches معلنة
-  لدفعات لاحقة.
+  اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
+  وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59
+  عند `main` رقم `230c53e`، ودفعة types رقم 19 (عائلة
+  InputRichBlock الستة والعشرون: base وListItem وكل فروع
+  PageBlock المسماة في Kurigram) مفتوحة للمراجعة وموافقة
+  الدمج، وعدد الاختبارات بيتحقق منه CI على فرع دفعة 19.
+  bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
+  InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
+  وحقول RichText وRichBlockCaption وRichBlockTableCell
+  وRichMessageButton شايلة raw TL صريح لحد دفعاتها.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
