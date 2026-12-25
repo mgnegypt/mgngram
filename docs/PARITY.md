@@ -600,7 +600,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `PhoneNumberAuthenticationSettings`
 - [x] `SentCode`
 - [x] `TermsOfService`
-- [ ] `AreaPosition`
+- [x] `AreaPosition`
 - [ ] `BotAccessSettings`
 - [x] `BotCommand`
 - [x] `BotCommandScope`
@@ -839,11 +839,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputChecklistTask`
 - [x] `Invoice`
 - [x] `LinkPreviewOptions`
-- [ ] `LivePhoto`
+- [x] `LivePhoto`
 - [x] `Location`
 - [ ] `ManagedBotCreated`
 - [x] `MaskPosition`
-- [ ] `MediaArea`
+- [x] `MediaArea`
 - [ ] `Str`
 - [ ] `Message`
 - [x] `MessageContent`
@@ -951,7 +951,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Sticker`
 - [ ] `StickerSet`
 - [x] `Story`
-- [ ] `StoryView`
+- [x] `StoryView`
 - [x] `StrippedThumbnail`
 - [x] `SuccessfulPayment`
 - [ ] `SuggestedPostApprovalFailed`
@@ -998,7 +998,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Object`
 - [ ] `Update`
 - [ ] `AcceptedGiftTypes`
-- [ ] `AnimatedChatPhoto`
+- [x] `AnimatedChatPhoto`
 - [ ] `Birthday`
 - [ ] `BotVerification`
 - [ ] `BusinessBotRights`
@@ -1078,8 +1078,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ChatMember`
 - [x] `ChatMemberUpdated`
 - [x] `ChatPermissions`
-- [ ] `ChatPhoto`
-- [ ] `ChatPhotoSticker`
+- [x] `ChatPhoto`
+- [x] `ChatPhotoSticker`
 - [ ] `ChatReactions`
 - [ ] `ChatSettings`
 - [ ] `ChatShareTheme`
@@ -1111,7 +1111,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PhoneCallStarted`
 - [ ] `PrivacyRule`
 - [x] `Restriction`
-- [ ] `StoriesStealthMode`
+- [x] `StoriesStealthMode`
 - [ ] `TonWalletOwnershipProof`
 - [ ] `TonWalletOwnershipProofChallenge`
 - [ ] `TonWalletStakingInfo`
