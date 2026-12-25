@@ -49,7 +49,7 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types رقم
 18 (عائلة InlineQuery كاملة بخمسة وعشرين نوعًا:
 InlineQuery وChosenInlineResult وInlineQueryResult بكل
-subclasses) مفتوحة للمراجعة وموافقة الدمج: **2026 اختبار**
+subclasses) في PR رقم 59 مفتوحة للمراجعة وموافقة الدمج: **2026 اختبار**
 ناجح محليًا قبل CI على فرع دفعة 18. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
