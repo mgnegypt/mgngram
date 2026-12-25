@@ -22,16 +22,17 @@ fn is_url(media: &str) -> bool {
     media.starts_with("http://") || media.starts_with("https://")
 }
 
-fn decode_expected(media: &str, expected: FileType) -> Result<FileId, String> {
-    let file_id =
-        FileId::decode(media).map_err(|error| format!("invalid media file id: {error}"))?;
+fn decode_expected(media: &str, expected: FileType) -> Result<Option<FileId>, String> {
+    let Ok(file_id) = FileId::decode(media) else {
+        return Ok(None);
+    };
     if file_id.file_type != expected {
         return Err(format!(
             "media file id is not {expected:?}: {:?}",
             file_id.file_type
         ));
     }
-    Ok(file_id)
+    Ok(Some(file_id))
 }
 
 fn input_photo(file_id: FileId) -> Result<RawInputPhoto, String> {
@@ -70,17 +71,15 @@ fn photo_raw(
             ttl_seconds: None,
         }));
     }
-    match decode_expected(media, FileType::Photo) {
-        Ok(file_id) => Ok(Some(RawInputMedia::InputMediaPhoto {
+    match decode_expected(media, FileType::Photo)? {
+        Some(file_id) => Ok(Some(RawInputMedia::InputMediaPhoto {
             spoiler: has_spoiler.unwrap_or(false),
             live_photo,
             id: Box::new(input_photo(file_id)?),
             ttl_seconds: None,
             video: None,
         })),
-        // Not a decodable photo file id: a local path awaiting
-        // client upload, exactly where Kurigram would upload it.
-        Err(_) => Ok(None),
+        None => Ok(None),
     }
 }
 
@@ -99,8 +98,8 @@ fn document_raw(
             video_timestamp: None,
         }));
     }
-    match decode_expected(media, expected) {
-        Ok(file_id) => Ok(Some(RawInputMedia::InputMediaDocument {
+    match decode_expected(media, expected)? {
+        Some(file_id) => Ok(Some(RawInputMedia::InputMediaDocument {
             spoiler: has_spoiler.unwrap_or(false),
             id: Box::new(input_document(file_id)?),
             video_cover: None,
@@ -108,7 +107,7 @@ fn document_raw(
             ttl_seconds: None,
             query: None,
         })),
-        Err(_) => Ok(None),
+        None => Ok(None),
     }
 }
 
@@ -301,7 +300,22 @@ impl InputMediaLivePhoto {
         if let Some(raw) = &self.raw {
             return Ok(Some((**raw).clone()));
         }
-        photo_raw(&self.photo, self.has_spoiler, true)
+        if is_url(&self.media) || is_url(&self.photo) {
+            return Ok(None);
+        }
+        let (Some(video), Some(photo)) = (
+            decode_expected(&self.media, FileType::Video)?,
+            decode_expected(&self.photo, FileType::Photo)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(RawInputMedia::InputMediaPhoto {
+            spoiler: self.has_spoiler.unwrap_or(false),
+            live_photo: true,
+            id: Box::new(input_photo(photo)?),
+            ttl_seconds: None,
+            video: Some(Box::new(input_document(video)?)),
+        }))
     }
 }
 
@@ -336,8 +350,42 @@ document_to_raw!(
     FileType::Document,
     |_: &InputMediaDocument| None
 );
-document_to_raw!(InputMediaVideo, FileType::Video, |s: &InputMediaVideo| s
-    .has_spoiler);
+impl InputMediaVideo {
+    pub fn to_raw(&self) -> Result<Option<RawInputMedia>, String> {
+        if let Some(raw) = &self.raw {
+            return Ok(Some((**raw).clone()));
+        }
+        let cover = match &self.video_cover {
+            None => None,
+            Some(cover) if is_url(cover) => return Ok(None),
+            Some(cover) => match decode_expected(cover, FileType::Photo)? {
+                Some(file_id) => Some(Box::new(input_photo(file_id)?)),
+                None => return Ok(None),
+            },
+        };
+        if is_url(&self.media) {
+            return Ok(Some(RawInputMedia::InputMediaDocumentExternal {
+                spoiler: self.has_spoiler.unwrap_or(false),
+                url: self.media.clone(),
+                ttl_seconds: None,
+                video_cover: cover,
+                video_timestamp: self.video_start_timestamp,
+            }));
+        }
+        match decode_expected(&self.media, FileType::Video)? {
+            Some(file_id) => Ok(Some(RawInputMedia::InputMediaDocument {
+                spoiler: self.has_spoiler.unwrap_or(false),
+                id: Box::new(input_document(file_id)?),
+                video_cover: cover,
+                video_timestamp: self.video_start_timestamp,
+                ttl_seconds: None,
+                query: None,
+            })),
+            None => Ok(None),
+        }
+    }
+}
+
 document_to_raw!(
     InputMediaVoiceNote,
     FileType::Voice,
@@ -700,6 +748,35 @@ mod tests {
             RawInputMedia::InputMediaVenue { provider, venue_id, .. }
                 if provider == "gplaces" && venue_id == "g"
         ));
+    }
+
+    fn encoded(file_type: FileType, media_id: i64) -> String {
+        let mut id = FileId::new(file_type, 2);
+        id.media_id = Some(media_id);
+        id.access_hash = Some(99);
+        id.encode().unwrap()
+    }
+
+    #[test]
+    fn live_photo_video_cover_and_wrong_type_regressions() {
+        let live = InputMediaLivePhoto {
+            photo: encoded(FileType::Photo, 11),
+            ..InputMediaLivePhoto::new(encoded(FileType::Video, 22))
+        };
+        assert!(matches!(live.to_raw().unwrap(), Some(RawInputMedia::InputMediaPhoto { live_photo: true, video: Some(_), .. })));
+        let wrong = InputMediaLivePhoto { photo: encoded(FileType::Photo, 11), ..InputMediaLivePhoto::new(encoded(FileType::Photo, 22)) };
+        assert!(wrong.to_raw().unwrap_err().contains("not Video"));
+        assert_eq!(InputMediaLivePhoto::new("/tmp/v.mp4".into()).to_raw().unwrap(), None);
+
+        for media in ["https://example.com/v.mp4".to_owned(), encoded(FileType::Video, 33)] {
+            let video = InputMediaVideo { video_cover: Some(encoded(FileType::Photo, 44)), video_start_timestamp: Some(7), ..InputMediaVideo::new(media) };
+            let raw = video.to_raw().unwrap().unwrap();
+            assert!(format!("{raw:?}").contains("video_timestamp: Some(7)"));
+            assert!(format!("{raw:?}").contains("id: 44"));
+        }
+        let wrong = InputMediaPhoto::new(encoded(FileType::Video, 55));
+        assert!(wrong.to_raw().unwrap_err().contains("not Photo"));
+        assert_eq!(InputMediaPhoto::new("/tmp/a.jpg".into()).to_raw().unwrap(), None);
     }
 
     #[test]

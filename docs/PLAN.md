@@ -21,7 +21,7 @@
   وChatMemberUpdated وChatInviteLink وChatJoinRequest
   وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
   وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج في PR رقم 57.
-  **2005 اختبار** ناجح محليًا (350 في mgngram و1652 في
+  **2006 اختبار** ناجح محليًا (351 في mgngram و1652 في
   mgngram-tl و3 wire) قبل CI على فرع دفعة 16. bound methods وحقل matches معلنة
   لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
