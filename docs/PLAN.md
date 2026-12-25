@@ -4,21 +4,20 @@
 مش على الذاكرة. قائمة البنود الكاملة في [PARITY.md](PARITY.md)، والبند ما
 بيتعلمش عليه غير لما يتنفذ ويتختبر.
 
-## الحالة الحالية (2026-12-25)
+## الحالة الحالية (2026-12-24)
 
-- `main` عند `fae624e` بعد دمج PR رقم 54 (دفعة types رقم 14:
-  أنواع InputCredentials وInputInvoice وInputInvoiceMessageContent
-  التسعة) وPR رقم 52 (دفعة 12) وPR رقم 53 (دفعة 13) وPR رقم 51
-  وPR رقم 50 (دفعة 11). دفعة types رقم 15 (أنواع InputChatPhoto
-  وInputChecklist وInputMessageContent وInputPhoneContact) في PR
-  رقم 55 موافق على دمجها ومستنية الدمج، ودفعة types رقم 10
-  (أنواع chats/members: ChatMember وChatMemberUpdated
-  وChatInviteLink وChatJoinRequest وChatJoiner
-  وChatAdminWithInviteLinks وFailedToAddMember وعائلة
-  ChatJoinResult) مفتوحة للمراجعة وموافقة الدمج بالتوازي.
-  **1996 اختبار** ناجح محليًا (341 في mgngram و1652 في
-  mgngram-tl و3 wire) قبل CI على فرع دفعة 10. bound methods
-  معلنة لمرحلة methods.
+- `main` عند `7076c01` بعد دمج PR رقم 52 (دفعة types رقم 12:
+  BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
+  subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
+  53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
+  رقم 51 (كشف `subscription_period` على Invoice) وPR رقم 50
+  (دفعة types رقم 11: أنواع payments وStars الأربعة عشر مع توسيع
+  Invoice بحقول Kurigram الكاملة)، ودفعة types رقم 14 (أنواع
+  InputCredentials وInputInvoice وInputInvoiceMessageContent
+  التسعة) في PR رقم 54 مفتوح للمراجعة وموافقة الدمج.
+  **1987 اختبار** ناجح محليًا (332 في mgngram و1652 في
+  mgngram-tl و3 wire) قبل CI. bound methods وحقل matches معلنة
+  لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
