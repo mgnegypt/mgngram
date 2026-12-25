@@ -30,7 +30,7 @@ use mgngram_tl::generated::types::{
 /// `Default` when none was given.
 type ParsedEntities = Option<Vec<Box<RawMessageEntity>>>;
 
-fn parse_text_entities(
+pub(crate) fn parse_text_entities(
     text: &str,
     parse_mode: Option<ParseMode>,
     entities: Option<&Vec<MessageEntity>>,
