@@ -80,8 +80,9 @@ pub use media::{
 };
 pub use media_extra::{Contact, Dice, Game, Invoice, Location, Poll, PollOption, Venue, WebPage};
 pub use media_extra2::{
-    Checklist, ChecklistTask, Giveaway, GiveawayWinners, PaidMediaInfo, PaidMediaItem,
-    PaidMediaPreview,
+    AnimatedChatPhoto, AreaPosition, ChatPhotoSticker, Checklist, ChecklistTask, Giveaway,
+    GiveawayWinners, LivePhoto, MediaArea, PaidMediaInfo, PaidMediaItem, PaidMediaPreview,
+    StoriesStealthMode, StoryView,
 };
 pub use message::Message;
 pub use payments::{
