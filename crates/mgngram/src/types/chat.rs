@@ -8,12 +8,14 @@
 use crate::enums::ChatType;
 use crate::file_id::{FileId, FileType, FileUniqueId, FileUniqueType, ThumbnailSource};
 use crate::storage::ZERO_CHANNEL_ID;
+use crate::types::media_extra2::{AnimatedChatPhoto, ChatPhotoSticker};
 use crate::types::user::{
     EmojiStatus, Restriction, Username, VerificationStatus, parse_peer_color,
 };
 use mgngram_tl::generated::types::{
     Chat as RawChat, ChatAdminRights as RawAdminRights, ChatBannedRights as RawBannedRights,
-    ChatPhoto as RawChatPhoto, User as RawUser, UserProfilePhoto as RawUserProfilePhoto,
+    ChatPhoto as RawChatPhoto, Photo as RawPhoto, PhotoSize as RawPhotoSize, User as RawUser,
+    UserProfilePhoto as RawUserProfilePhoto,
 };
 
 /// A chat photo, Kurigram's `ChatPhoto`. The file ids are derived with
@@ -26,10 +28,16 @@ pub struct ChatPhoto {
     pub big_file_id: String,
     pub big_photo_unique_id: String,
     pub added_date: Option<i32>,
+    /// Animated variant, when the photo carries one.
+    pub animation: Option<AnimatedChatPhoto>,
+    /// Sticker the photo was created from, when it carries one.
+    pub sticker: Option<ChatPhotoSticker>,
     /// Raw `userProfilePhoto` as received, when parsed from one.
     pub raw_user_photo: Option<Box<RawUserProfilePhoto>>,
     /// Raw `chatPhoto` as received, when parsed from one.
     pub raw_chat_photo: Option<Box<RawChatPhoto>>,
+    /// Raw `photo` as received, when parsed from a full photo.
+    pub raw_photo: Option<Box<RawPhoto>>,
 }
 
 impl ChatPhoto {
@@ -81,8 +89,11 @@ impl ChatPhoto {
             big_file_id: big,
             big_photo_unique_id: unique,
             added_date: None,
+            animation: None,
+            sticker: None,
             raw_user_photo: Some(Box::new(raw)),
             raw_chat_photo: None,
+            raw_photo: None,
         })
     }
 
@@ -102,8 +113,76 @@ impl ChatPhoto {
             big_file_id: big,
             big_photo_unique_id: unique,
             added_date: None,
+            animation: None,
+            sticker: None,
             raw_user_photo: None,
             raw_chat_photo: Some(Box::new(raw)),
+            raw_photo: None,
+        })
+    }
+
+    /// Parse a full raw `photo`, Kurigram's `ChatPhoto._parse`
+    /// photo branch: concrete sizes give thumbnail file ids, and
+    /// with no concrete size the chat-photo ids stay, exactly as
+    /// Kurigram keeps them. The empty constructor yields `None`.
+    #[must_use]
+    pub fn from_photo(raw: RawPhoto, peer_id: i64, peer_access_hash: i64) -> Option<Self> {
+        let RawPhoto::Photo {
+            id,
+            access_hash,
+            file_reference,
+            date,
+            sizes,
+            video_sizes,
+            dc_id,
+            ..
+        } = &raw
+        else {
+            return None;
+        };
+        let (mut small, mut big, unique) = Self::build(*id, *dc_id, peer_id, peer_access_hash)?;
+        let mut concrete: Vec<(&String, i64)> = sizes
+            .iter()
+            .filter_map(|size| match &**size {
+                RawPhotoSize::PhotoSize { r#type, w, h, .. }
+                | RawPhotoSize::PhotoSizeProgressive { r#type, w, h, .. } => {
+                    Some((r#type, i64::from(*w) * i64::from(*h)))
+                }
+                _ => None,
+            })
+            .collect();
+        concrete.sort_by_key(|(_, area)| *area);
+        if let (Some((small_type, _)), Some((big_type, _))) = (concrete.first(), concrete.last()) {
+            let make = |thumbnail_size: &str| {
+                let mut file_id = FileId::new(FileType::Photo, *dc_id);
+                file_id.media_id = Some(*id);
+                file_id.access_hash = Some(*access_hash);
+                file_id.file_reference.clone_from(file_reference);
+                file_id.thumbnail_source = Some(ThumbnailSource::Thumbnail);
+                file_id.thumbnail_file_type = Some(FileType::Photo as i32);
+                thumbnail_size.clone_into(&mut file_id.thumbnail_size);
+                file_id.volume_id = Some(0);
+                file_id.local_id = Some(0);
+                file_id.chat_id = Some(peer_id);
+                file_id.chat_access_hash = Some(peer_access_hash);
+                file_id.encode().ok()
+            };
+            small = make(small_type)?;
+            big = make(big_type)?;
+        }
+        Some(Self {
+            small_file_id: small,
+            small_photo_unique_id: unique.clone(),
+            big_file_id: big,
+            big_photo_unique_id: unique,
+            added_date: (*date != 0).then_some(*date),
+            animation: AnimatedChatPhoto::from_photo(&raw),
+            sticker: video_sizes
+                .as_deref()
+                .and_then(ChatPhotoSticker::from_video_sizes),
+            raw_user_photo: None,
+            raw_chat_photo: None,
+            raw_photo: Some(Box::new(raw)),
         })
     }
 
