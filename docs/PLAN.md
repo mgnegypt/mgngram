@@ -17,7 +17,7 @@
   التسعة) اتدمجت في PR رقم 54، ودفعة types رقم 15 (أنواع
   InputChatPhoto وInputChecklist وInputMessageContent
   وInputPhoneContact الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج.
-  **1993 اختبار** ناجح محليًا (338 في mgngram و1652 في
+  **1995 اختبار** ناجح محليًا (340 في mgngram و1652 في
   mgngram-tl و3 wire) قبل CI. bound methods وحقل matches معلنة
   لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل

@@ -43,7 +43,7 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وInputInvoice وInputInvoiceMessageContent) اتدمجت في PR رقم 54،
 ودفعة types رقم 15 (أنواع InputChatPhoto وInputChecklist
 وInputMessageContent وInputPhoneContact) مفتوحة للمراجعة
-وموافقة الدمج: **1993 اختبار** ناجح محليًا
+وموافقة الدمج: **1995 اختبار** ناجح محليًا
 قبل CI. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم

@@ -341,7 +341,22 @@ impl InputTextMessageContent {
         let (message, entities) =
             parse_text_entities(&self.message_text, self.parse_mode, self.entities.as_ref())?;
         let reply_markup = reply_markup_raw(reply_markup)?;
-        if let Some(options) = &self.link_preview_options
+        // A directly assigned deprecated alias replaces the link
+        // preview options exactly as Kurigram's constructor does.
+        let folded;
+        let link_preview_options = if let Some(disable) = self.disable_web_page_preview {
+            folded = LinkPreviewOptions {
+                is_disabled: Some(disable),
+                url: None,
+                prefer_small_media: None,
+                prefer_large_media: None,
+                show_above_text: None,
+            };
+            Some(&folded)
+        } else {
+            self.link_preview_options.as_ref()
+        };
+        if let Some(options) = link_preview_options
             && let Some(url) = &options.url
         {
             return Ok(
@@ -358,14 +373,10 @@ impl InputTextMessageContent {
             );
         }
         Ok(RawInputBotInlineMessage::InputBotInlineMessageText {
-            no_webpage: self
-                .link_preview_options
-                .as_ref()
+            no_webpage: link_preview_options
                 .and_then(|options| options.is_disabled)
                 .unwrap_or_default(),
-            invert_media: self
-                .link_preview_options
-                .as_ref()
+            invert_media: link_preview_options
                 .and_then(|options| options.show_above_text)
                 .unwrap_or_default(),
             message,
@@ -379,8 +390,10 @@ impl InputTextMessageContent {
 /// `InputLocationMessageContent`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputLocationMessageContent {
-    pub latitude: f64,
-    pub longitude: f64,
+    /// Absent when the received geo point was
+    /// `InputGeoPointEmpty`; never invented as `(0.0, 0.0)`.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
     pub horizontal_accuracy: Option<f64>,
     pub live_period: Option<i32>,
     pub heading: Option<i32>,
@@ -393,8 +406,8 @@ impl InputLocationMessageContent {
     #[must_use]
     pub fn new(latitude: f64, longitude: f64) -> Self {
         Self {
-            latitude,
-            longitude,
+            latitude: Some(latitude),
+            longitude: Some(longitude),
             ..Self::default()
         }
     }
@@ -413,12 +426,19 @@ impl InputLocationMessageContent {
         if let Some(raw) = &self.raw {
             return Ok((**raw).clone());
         }
-        Ok(RawInputBotInlineMessage::InputBotInlineMessageMediaGeo {
-            geo_point: Box::new(RawInputGeoPoint::InputGeoPoint {
-                lat: self.latitude,
-                long: self.longitude,
+        let geo_point = match (self.latitude, self.longitude) {
+            (Some(lat), Some(long)) => RawInputGeoPoint::InputGeoPoint {
+                lat,
+                long,
                 accuracy_radius: self.horizontal_accuracy.map(|radius| radius as i32),
-            }),
+            },
+            (None, None) => RawInputGeoPoint::InputGeoPointEmpty,
+            _ => {
+                return Err("latitude and longitude must both be present or both absent".to_owned());
+            }
+        };
+        Ok(RawInputBotInlineMessage::InputBotInlineMessageMediaGeo {
+            geo_point: Box::new(geo_point),
             heading: self.heading,
             period: self.live_period,
             proximity_notification_radius: self.proximity_alert_radius,
@@ -431,8 +451,10 @@ impl InputLocationMessageContent {
 /// `InputVenueMessageContent`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputVenueMessageContent {
-    pub latitude: f64,
-    pub longitude: f64,
+    /// Absent when the received geo point was
+    /// `InputGeoPointEmpty`; never invented as `(0.0, 0.0)`.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
     pub title: String,
     pub address: String,
     pub foursquare_id: Option<String>,
@@ -449,8 +471,8 @@ impl InputVenueMessageContent {
     #[must_use]
     pub fn new(latitude: f64, longitude: f64, title: String, address: String) -> Self {
         Self {
-            latitude,
-            longitude,
+            latitude: Some(latitude),
+            longitude: Some(longitude),
             title,
             address,
             ..Self::default()
@@ -469,12 +491,19 @@ impl InputVenueMessageContent {
         if let Some(raw) = &self.raw {
             return Ok((**raw).clone());
         }
-        Ok(RawInputBotInlineMessage::InputBotInlineMessageMediaVenue {
-            geo_point: Box::new(RawInputGeoPoint::InputGeoPoint {
-                lat: self.latitude,
-                long: self.longitude,
+        let geo_point = match (self.latitude, self.longitude) {
+            (Some(lat), Some(long)) => RawInputGeoPoint::InputGeoPoint {
+                lat,
+                long,
                 accuracy_radius: None,
-            }),
+            },
+            (None, None) => RawInputGeoPoint::InputGeoPointEmpty,
+            _ => {
+                return Err("latitude and longitude must both be present or both absent".to_owned());
+            }
+        };
+        Ok(RawInputBotInlineMessage::InputBotInlineMessageMediaVenue {
+            geo_point: Box::new(geo_point),
             title: self.title.clone(),
             address: self.address.clone(),
             provider: String::new(),
@@ -616,8 +645,8 @@ impl InputMessageContent {
                         lat,
                         long,
                         accuracy_radius,
-                    } => (*lat, *long, accuracy_radius.map(f64::from)),
-                    RawInputGeoPoint::InputGeoPointEmpty => (0.0, 0.0, None),
+                    } => (Some(*lat), Some(*long), accuracy_radius.map(f64::from)),
+                    RawInputGeoPoint::InputGeoPointEmpty => (None, None, None),
                 };
                 Self::Location(InputLocationMessageContent {
                     latitude,
@@ -638,8 +667,8 @@ impl InputMessageContent {
                 ..
             } => {
                 let (latitude, longitude) = match &**geo_point {
-                    RawInputGeoPoint::InputGeoPoint { lat, long, .. } => (*lat, *long),
-                    RawInputGeoPoint::InputGeoPointEmpty => (0.0, 0.0),
+                    RawInputGeoPoint::InputGeoPoint { lat, long, .. } => (Some(*lat), Some(*long)),
+                    RawInputGeoPoint::InputGeoPointEmpty => (None, None),
                 };
                 Self::Venue(InputVenueMessageContent {
                     latitude,
@@ -916,5 +945,59 @@ mod tests {
             InputChatPhotoAnimation::new("anim.mp4".to_owned(), Some(1.5)).to_raw(),
             None
         );
+    }
+    #[test]
+    fn empty_geo_point_stays_absent_not_zero() {
+        let location_raw = RawInputBotInlineMessage::InputBotInlineMessageMediaGeo {
+            geo_point: Box::new(RawInputGeoPoint::InputGeoPointEmpty),
+            heading: None,
+            period: None,
+            proximity_notification_radius: None,
+            reply_markup: None,
+        };
+        let InputMessageContent::Location(location) =
+            InputMessageContent::from_raw(location_raw.clone())
+        else {
+            panic!("location expected");
+        };
+        assert_eq!(location.latitude, None);
+        assert_eq!(location.longitude, None);
+        // Even without the preserved raw, absence round-trips.
+        let mut bare = location.clone();
+        bare.raw = None;
+        assert_eq!(bare.to_raw(None).unwrap(), location_raw);
+
+        let venue_raw = RawInputBotInlineMessage::InputBotInlineMessageMediaVenue {
+            geo_point: Box::new(RawInputGeoPoint::InputGeoPointEmpty),
+            title: "Place".to_owned(),
+            address: "Street".to_owned(),
+            provider: String::new(),
+            venue_id: String::new(),
+            venue_type: String::new(),
+            reply_markup: None,
+        };
+        let InputMessageContent::Venue(venue) = InputMessageContent::from_raw(venue_raw.clone())
+        else {
+            panic!("venue expected");
+        };
+        assert_eq!(venue.latitude, None);
+        assert_eq!(venue.longitude, None);
+        let mut bare = venue.clone();
+        bare.raw = None;
+        assert_eq!(bare.to_raw(None).unwrap(), venue_raw);
+    }
+
+    #[test]
+    fn directly_assigned_disable_web_page_preview_is_honored() {
+        let mut content = InputTextMessageContent::new("hello".to_owned());
+        content.disable_web_page_preview = Some(true);
+        let raw = content.to_raw(None).unwrap();
+        assert!(matches!(
+            raw,
+            RawInputBotInlineMessage::InputBotInlineMessageText {
+                no_webpage: true,
+                ..
+            }
+        ));
     }
 }
