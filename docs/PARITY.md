@@ -662,31 +662,31 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `WidgetQueryTypeSignData`
 - [ ] `WidgetQueryTypeSentTransaction`
 - [ ] `WidgetQueryWallet`
-- [ ] `ChosenInlineResult`
-- [ ] `InlineQuery`
-- [ ] `InlineQueryResult`
-- [ ] `InlineQueryResultAnimation`
-- [ ] `InlineQueryResultArticle`
-- [ ] `InlineQueryResultAudio`
-- [ ] `InlineQueryResultCachedAnimation`
-- [ ] `InlineQueryResultCachedAudio`
-- [ ] `InlineQueryResultCachedDocument`
-- [ ] `InlineQueryResultCachedGif`
-- [ ] `InlineQueryResultCachedMpeg4Gif`
-- [ ] `InlineQueryResultCachedPhoto`
-- [ ] `InlineQueryResultCachedSticker`
-- [ ] `InlineQueryResultCachedVideo`
-- [ ] `InlineQueryResultCachedVoice`
-- [ ] `InlineQueryResultContact`
-- [ ] `InlineQueryResultDocument`
-- [ ] `InlineQueryResultGame`
-- [ ] `InlineQueryResultGif`
-- [ ] `InlineQueryResultLocation`
-- [ ] `InlineQueryResultMpeg4Gif`
-- [ ] `InlineQueryResultPhoto`
-- [ ] `InlineQueryResultVenue`
-- [ ] `InlineQueryResultVideo`
-- [ ] `InlineQueryResultVoice`
+- [x] `ChosenInlineResult`
+- [x] `InlineQuery`
+- [x] `InlineQueryResult`
+- [x] `InlineQueryResultAnimation`
+- [x] `InlineQueryResultArticle`
+- [x] `InlineQueryResultAudio`
+- [x] `InlineQueryResultCachedAnimation`
+- [x] `InlineQueryResultCachedAudio`
+- [x] `InlineQueryResultCachedDocument`
+- [x] `InlineQueryResultCachedGif`
+- [x] `InlineQueryResultCachedMpeg4Gif`
+- [x] `InlineQueryResultCachedPhoto`
+- [x] `InlineQueryResultCachedSticker`
+- [x] `InlineQueryResultCachedVideo`
+- [x] `InlineQueryResultCachedVoice`
+- [x] `InlineQueryResultContact`
+- [x] `InlineQueryResultDocument`
+- [x] `InlineQueryResultGame`
+- [x] `InlineQueryResultGif`
+- [x] `InlineQueryResultLocation`
+- [x] `InlineQueryResultMpeg4Gif`
+- [x] `InlineQueryResultPhoto`
+- [x] `InlineQueryResultVenue`
+- [x] `InlineQueryResultVideo`
+- [x] `InlineQueryResultVoice`
 - [x] `InputChatPhoto`
 - [x] `InputChatPhotoPrevious`
 - [x] `InputChatPhotoStatic`
