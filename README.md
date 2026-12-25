@@ -46,7 +46,13 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 ودفعة types رقم 10 (أنواع chats/members: ChatMember
 وChatMemberUpdated وChatInviteLink وChatJoinRequest
 وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
-وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types رقم 16 (عائلة InputMedia) مفتوحة للمراجعة وموافقة الدمج في PR رقم 57: **2006 اختبار** ناجح محليًا قبل CI على فرع دفعة 16. المكتبة لسه مش
+وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
+رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
+ودفعة types رقم 17 (أنواع stories/media: AreaPosition
+وMediaArea وLivePhoto وStoryView وStoriesStealthMode
+وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
+مفتوحة للمراجعة وموافقة الدمج: **2007 اختبار** ناجح محليًا
+قبل CI على فرع دفعة 17. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.

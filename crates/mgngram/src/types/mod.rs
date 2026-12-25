@@ -11,8 +11,8 @@ pub mod bot;
 pub mod chat;
 pub mod chat_member;
 pub mod content;
+pub mod inline;
 pub mod input_content;
-pub mod input_media;
 pub mod input_payments;
 pub mod interaction;
 pub mod media;
@@ -45,15 +45,20 @@ pub use chat_member::{
     FailedToAddMember,
 };
 pub use content::{FormattedText, MessageContent, Widget};
+pub use inline::{
+    ChosenInlineResult, InlineQuery, InlineQueryResult, InlineQueryResultAnimation,
+    InlineQueryResultArticle, InlineQueryResultAudio, InlineQueryResultCachedAnimation,
+    InlineQueryResultCachedAudio, InlineQueryResultCachedDocument, InlineQueryResultCachedGif,
+    InlineQueryResultCachedMpeg4Gif, InlineQueryResultCachedPhoto, InlineQueryResultCachedSticker,
+    InlineQueryResultCachedVideo, InlineQueryResultCachedVoice, InlineQueryResultContact,
+    InlineQueryResultDocument, InlineQueryResultGame, InlineQueryResultGif,
+    InlineQueryResultLocation, InlineQueryResultMpeg4Gif, InlineQueryResultPhoto,
+    InlineQueryResultVenue, InlineQueryResultVideo, InlineQueryResultVoice,
+};
 pub use input_content::{
     InputChatPhoto, InputChatPhotoAnimation, InputChatPhotoPrevious, InputChatPhotoStatic,
     InputChecklist, InputChecklistTask, InputContactMessageContent, InputLocationMessageContent,
     InputMessageContent, InputPhoneContact, InputTextMessageContent, InputVenueMessageContent,
-};
-pub use input_media::{
-    InputMedia, InputMediaAnimation, InputMediaAudio, InputMediaDocument, InputMediaLink,
-    InputMediaLivePhoto, InputMediaLocation, InputMediaPhoto, InputMediaSticker, InputMediaVenue,
-    InputMediaVideo, InputMediaVoiceNote,
 };
 pub use input_payments::{
     InputCredentials, InputCredentialsApplePay, InputCredentialsGooglePay, InputCredentialsNew,
@@ -75,8 +80,9 @@ pub use media::{
 };
 pub use media_extra::{Contact, Dice, Game, Invoice, Location, Poll, PollOption, Venue, WebPage};
 pub use media_extra2::{
-    Checklist, ChecklistTask, Giveaway, GiveawayWinners, PaidMediaInfo, PaidMediaItem,
-    PaidMediaPreview,
+    AnimatedChatPhoto, AreaPosition, ChatPhotoSticker, Checklist, ChecklistTask, Giveaway,
+    GiveawayWinners, LivePhoto, MediaArea, PaidMediaInfo, PaidMediaItem, PaidMediaPreview,
+    StoriesStealthMode, StoryView,
 };
 pub use message::Message;
 pub use payments::{

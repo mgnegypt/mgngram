@@ -20,9 +20,14 @@
   types رقم 10 (أنواع chats/members: ChatMember
   وChatMemberUpdated وChatInviteLink وChatJoinRequest
   وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
-  وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج في PR رقم 57.
-  **2006 اختبار** ناجح محليًا (351 في mgngram و1652 في
-  mgngram-tl و3 wire) قبل CI على فرع دفعة 16. bound methods وحقل matches معلنة
+  وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
+  رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
+  ودفعة types رقم 17 (أنواع stories/media: AreaPosition
+  وMediaArea وLivePhoto وStoryView وStoriesStealthMode
+  وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
+  مفتوحة للمراجعة وموافقة الدمج. **2007 اختبار** ناجح محليًا
+  (352 في mgngram و1652 في mgngram-tl و3 wire) قبل CI على
+  فرع دفعة 17. bound methods وحقل matches معلنة
   لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم

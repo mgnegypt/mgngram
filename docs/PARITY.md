@@ -600,7 +600,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `PhoneNumberAuthenticationSettings`
 - [x] `SentCode`
 - [x] `TermsOfService`
-- [ ] `AreaPosition`
+- [x] `AreaPosition`
 - [ ] `BotAccessSettings`
 - [x] `BotCommand`
 - [x] `BotCommandScope`
@@ -662,31 +662,31 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `WidgetQueryTypeSignData`
 - [ ] `WidgetQueryTypeSentTransaction`
 - [ ] `WidgetQueryWallet`
-- [ ] `ChosenInlineResult`
-- [ ] `InlineQuery`
-- [ ] `InlineQueryResult`
-- [ ] `InlineQueryResultAnimation`
-- [ ] `InlineQueryResultArticle`
-- [ ] `InlineQueryResultAudio`
-- [ ] `InlineQueryResultCachedAnimation`
-- [ ] `InlineQueryResultCachedAudio`
-- [ ] `InlineQueryResultCachedDocument`
-- [ ] `InlineQueryResultCachedGif`
-- [ ] `InlineQueryResultCachedMpeg4Gif`
-- [ ] `InlineQueryResultCachedPhoto`
-- [ ] `InlineQueryResultCachedSticker`
-- [ ] `InlineQueryResultCachedVideo`
-- [ ] `InlineQueryResultCachedVoice`
-- [ ] `InlineQueryResultContact`
-- [ ] `InlineQueryResultDocument`
-- [ ] `InlineQueryResultGame`
-- [ ] `InlineQueryResultGif`
-- [ ] `InlineQueryResultLocation`
-- [ ] `InlineQueryResultMpeg4Gif`
-- [ ] `InlineQueryResultPhoto`
-- [ ] `InlineQueryResultVenue`
-- [ ] `InlineQueryResultVideo`
-- [ ] `InlineQueryResultVoice`
+- [x] `ChosenInlineResult`
+- [x] `InlineQuery`
+- [x] `InlineQueryResult`
+- [x] `InlineQueryResultAnimation`
+- [x] `InlineQueryResultArticle`
+- [x] `InlineQueryResultAudio`
+- [x] `InlineQueryResultCachedAnimation`
+- [x] `InlineQueryResultCachedAudio`
+- [x] `InlineQueryResultCachedDocument`
+- [x] `InlineQueryResultCachedGif`
+- [x] `InlineQueryResultCachedMpeg4Gif`
+- [x] `InlineQueryResultCachedPhoto`
+- [x] `InlineQueryResultCachedSticker`
+- [x] `InlineQueryResultCachedVideo`
+- [x] `InlineQueryResultCachedVoice`
+- [x] `InlineQueryResultContact`
+- [x] `InlineQueryResultDocument`
+- [x] `InlineQueryResultGame`
+- [x] `InlineQueryResultGif`
+- [x] `InlineQueryResultLocation`
+- [x] `InlineQueryResultMpeg4Gif`
+- [x] `InlineQueryResultPhoto`
+- [x] `InlineQueryResultVenue`
+- [x] `InlineQueryResultVideo`
+- [x] `InlineQueryResultVoice`
 - [x] `InputChatPhoto`
 - [x] `InputChatPhotoPrevious`
 - [x] `InputChatPhotoStatic`
@@ -703,18 +703,18 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputInvoiceMessageContent`
 - [x] `InputInvoiceName`
 - [x] `InputLocationMessageContent`
-- [x] `InputMedia`
-- [x] `InputMediaAnimation`
-- [x] `InputMediaAudio`
-- [x] `InputMediaDocument`
-- [x] `InputMediaLink`
-- [x] `InputMediaLivePhoto`
-- [x] `InputMediaLocation`
-- [x] `InputMediaPhoto`
-- [x] `InputMediaSticker`
-- [x] `InputMediaVenue`
-- [x] `InputMediaVideo`
-- [x] `InputMediaVoiceNote`
+- [ ] `InputMedia`
+- [ ] `InputMediaAnimation`
+- [ ] `InputMediaAudio`
+- [ ] `InputMediaDocument`
+- [ ] `InputMediaLink`
+- [ ] `InputMediaLivePhoto`
+- [ ] `InputMediaLocation`
+- [ ] `InputMediaPhoto`
+- [ ] `InputMediaSticker`
+- [ ] `InputMediaVenue`
+- [ ] `InputMediaVideo`
+- [ ] `InputMediaVoiceNote`
 - [x] `InputMessageContent`
 - [x] `InputPhoneContact`
 - [ ] `InputPollMedia`
@@ -839,11 +839,11 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputChecklistTask`
 - [x] `Invoice`
 - [x] `LinkPreviewOptions`
-- [ ] `LivePhoto`
+- [x] `LivePhoto`
 - [x] `Location`
 - [ ] `ManagedBotCreated`
 - [x] `MaskPosition`
-- [ ] `MediaArea`
+- [x] `MediaArea`
 - [ ] `Str`
 - [ ] `Message`
 - [x] `MessageContent`
@@ -951,7 +951,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Sticker`
 - [ ] `StickerSet`
 - [x] `Story`
-- [ ] `StoryView`
+- [x] `StoryView`
 - [x] `StrippedThumbnail`
 - [x] `SuccessfulPayment`
 - [ ] `SuggestedPostApprovalFailed`
@@ -998,7 +998,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Object`
 - [ ] `Update`
 - [ ] `AcceptedGiftTypes`
-- [ ] `AnimatedChatPhoto`
+- [x] `AnimatedChatPhoto`
 - [ ] `Birthday`
 - [ ] `BotVerification`
 - [ ] `BusinessBotRights`
@@ -1078,8 +1078,8 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ChatMember`
 - [x] `ChatMemberUpdated`
 - [x] `ChatPermissions`
-- [ ] `ChatPhoto`
-- [ ] `ChatPhotoSticker`
+- [x] `ChatPhoto`
+- [x] `ChatPhotoSticker`
 - [ ] `ChatReactions`
 - [ ] `ChatSettings`
 - [ ] `ChatShareTheme`
@@ -1111,7 +1111,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `PhoneCallStarted`
 - [ ] `PrivacyRule`
 - [x] `Restriction`
-- [ ] `StoriesStealthMode`
+- [x] `StoriesStealthMode`
 - [ ] `TonWalletOwnershipProof`
 - [ ] `TonWalletOwnershipProofChallenge`
 - [ ] `TonWalletStakingInfo`

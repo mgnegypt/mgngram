@@ -518,10 +518,10 @@ impl InputMediaLocation {
 /// A venue to be sent, Kurigram's `InputMediaVenue`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputMediaVenue {
-    /// Latitude of the venue.
-    pub latitude: f64,
-    /// Longitude of the venue.
-    pub longitude: f64,
+    /// Latitude of the venue, absent when none was given.
+    pub latitude: Option<f64>,
+    /// Longitude of the venue, absent when none was given.
+    pub longitude: Option<f64>,
     /// Title of the venue.
     pub title: String,
     /// Address of the venue.
@@ -541,11 +541,24 @@ pub struct InputMediaVenue {
 impl InputMediaVenue {
     /// Raw venue, provider chosen exactly as Kurigram: Google
     /// places win over Foursquare, empty strings when neither.
-    #[must_use]
-    pub fn to_raw(&self) -> RawInputMedia {
+    /// Absent coordinates stay the empty geo point; Kurigram's
+    /// `or 0` for a single absent coordinate is not copied.
+    ///
+    /// # Errors
+    /// A named error when exactly one coordinate is present.
+    pub fn to_raw(&self) -> Result<RawInputMedia, String> {
         if let Some(raw) = &self.raw {
-            return (**raw).clone();
+            return Ok((**raw).clone());
         }
+        let geo_point = match (self.latitude, self.longitude) {
+            (Some(lat), Some(long)) => RawInputGeoPoint::InputGeoPoint {
+                lat,
+                long,
+                accuracy_radius: None,
+            },
+            (None, None) => RawInputGeoPoint::InputGeoPointEmpty,
+            _ => return Err("latitude and longitude must be given together".to_owned()),
+        };
         let (provider, venue_id, venue_type) =
             if self.google_place_id.is_some() || self.google_place_type.is_some() {
                 (
@@ -562,18 +575,14 @@ impl InputMediaVenue {
             } else {
                 ("", String::new(), String::new())
             };
-        RawInputMedia::InputMediaVenue {
-            geo_point: Box::new(RawInputGeoPoint::InputGeoPoint {
-                lat: self.latitude,
-                long: self.longitude,
-                accuracy_radius: None,
-            }),
+        Ok(RawInputMedia::InputMediaVenue {
+            geo_point: Box::new(geo_point),
             title: self.title.clone(),
             address: self.address.clone(),
             provider: provider.to_owned(),
             venue_id,
             venue_type,
-        }
+        })
     }
 }
 
@@ -610,28 +619,102 @@ pub enum InputMedia {
 
 impl InputMedia {
     /// Classify a raw constructor into the named subclass where
-    /// Kurigram has one, preserving the whole raw either way.
+    /// Kurigram has one, preserving the whole raw either way and
+    /// filling every field the constructor itself carries, so a
+    /// classified value never shows empty fields for data the raw
+    /// holds. Document constructors stay [`InputMedia::Other`]:
+    /// the raw alone cannot say which document-like subclass
+    /// (animation, audio, video, ...) it came from.
     #[must_use]
     pub fn from_raw(raw: RawInputMedia) -> Self {
+        fn coords(geo_point: &RawInputGeoPoint) -> (Option<f64>, Option<f64>, Option<i32>) {
+            match geo_point {
+                RawInputGeoPoint::InputGeoPoint {
+                    lat,
+                    long,
+                    accuracy_radius,
+                } => (Some(*lat), Some(*long), *accuracy_radius),
+                RawInputGeoPoint::InputGeoPointEmpty => (None, None, None),
+            }
+        }
         match &raw {
-            RawInputMedia::InputMediaPhoto { spoiler, .. }
-            | RawInputMedia::InputMediaPhotoExternal { spoiler, .. } => {
+            RawInputMedia::InputMediaPhoto {
+                spoiler,
+                live_photo: true,
+                ..
+            } => Self::LivePhoto(InputMediaLivePhoto {
+                has_spoiler: Some(*spoiler),
+                raw: Some(Box::new(raw)),
+                ..InputMediaLivePhoto::default()
+            }),
+            RawInputMedia::InputMediaPhoto { spoiler, .. } => Self::Photo(InputMediaPhoto {
+                has_spoiler: Some(*spoiler),
+                raw: Some(Box::new(raw)),
+                ..InputMediaPhoto::default()
+            }),
+            RawInputMedia::InputMediaPhotoExternal { spoiler, url, .. } => {
                 Self::Photo(InputMediaPhoto {
+                    media: url.clone(),
                     has_spoiler: Some(*spoiler),
                     raw: Some(Box::new(raw)),
                     ..InputMediaPhoto::default()
                 })
             }
-            RawInputMedia::InputMediaGeoPoint { .. } | RawInputMedia::InputMediaGeoLive { .. } => {
+            RawInputMedia::InputMediaGeoPoint { geo_point } => {
+                let (latitude, longitude, accuracy_radius) = coords(geo_point);
                 Self::Location(InputMediaLocation {
+                    latitude,
+                    longitude,
+                    accuracy_radius,
                     raw: Some(Box::new(raw)),
                     ..InputMediaLocation::default()
                 })
             }
-            RawInputMedia::InputMediaVenue { .. } => Self::Venue(InputMediaVenue {
-                raw: Some(Box::new(raw)),
-                ..InputMediaVenue::default()
-            }),
+            RawInputMedia::InputMediaGeoLive {
+                geo_point,
+                heading,
+                period,
+                proximity_notification_radius,
+                ..
+            } => {
+                let (latitude, longitude, accuracy_radius) = coords(geo_point);
+                Self::Location(InputMediaLocation {
+                    latitude,
+                    longitude,
+                    accuracy_radius,
+                    live_period: *period,
+                    heading: *heading,
+                    proximity_alert_radius: *proximity_notification_radius,
+                    raw: Some(Box::new(raw)),
+                    ..InputMediaLocation::default()
+                })
+            }
+            RawInputMedia::InputMediaVenue {
+                geo_point,
+                title,
+                address,
+                provider,
+                venue_id,
+                venue_type,
+            } => {
+                let (latitude, longitude, _) = coords(geo_point);
+                let (google, foursquare) = match provider.as_str() {
+                    "gplaces" => (Some((venue_id.clone(), venue_type.clone())), None),
+                    "foursquare" => (None, Some((venue_id.clone(), venue_type.clone()))),
+                    _ => (None, None),
+                };
+                Self::Venue(InputMediaVenue {
+                    latitude,
+                    longitude,
+                    title: title.clone(),
+                    address: address.clone(),
+                    foursquare_id: foursquare.as_ref().map(|(id, _)| id.clone()),
+                    foursquare_type: foursquare.map(|(_, kind)| kind),
+                    google_place_id: google.as_ref().map(|(id, _)| id.clone()),
+                    google_place_type: google.map(|(_, kind)| kind),
+                    raw: Some(Box::new(raw)),
+                })
+            }
             RawInputMedia::InputMediaWebPage { url, .. } => Self::Link(InputMediaLink {
                 url: url.clone(),
                 raw: Some(Box::new(raw)),
@@ -655,7 +738,7 @@ impl InputMedia {
             Self::Location(value) => value.to_raw().map(Some),
             Self::Photo(value) => value.to_raw(),
             Self::Sticker(value) => value.to_raw(),
-            Self::Venue(value) => Ok(Some(value.to_raw())),
+            Self::Venue(value) => value.to_raw().map(Some),
             Self::Video(value) => value.to_raw(),
             Self::VoiceNote(value) => value.to_raw(),
             Self::Other(raw) => Ok(Some((**raw).clone())),
@@ -735,8 +818,8 @@ mod tests {
         assert!(half.to_raw().is_err());
 
         let venue = InputMediaVenue {
-            latitude: 1.5,
-            longitude: 2.5,
+            latitude: Some(1.5),
+            longitude: Some(2.5),
             title: "t".to_owned(),
             address: "a".to_owned(),
             foursquare_id: Some("f".to_owned()),
@@ -744,10 +827,15 @@ mod tests {
             ..InputMediaVenue::default()
         };
         assert!(matches!(
-            venue.to_raw(),
+            venue.to_raw().unwrap(),
             RawInputMedia::InputMediaVenue { provider, venue_id, .. }
                 if provider == "gplaces" && venue_id == "g"
         ));
+        let half = InputMediaVenue {
+            latitude: Some(1.5),
+            ..InputMediaVenue::default()
+        };
+        assert!(half.to_raw().is_err());
     }
 
     fn encoded(file_type: FileType, media_id: i64) -> String {
@@ -763,26 +851,56 @@ mod tests {
             photo: encoded(FileType::Photo, 11),
             ..InputMediaLivePhoto::new(encoded(FileType::Video, 22))
         };
-        assert!(matches!(live.to_raw().unwrap(), Some(RawInputMedia::InputMediaPhoto { live_photo: true, video: Some(_), .. })));
-        let wrong = InputMediaLivePhoto { photo: encoded(FileType::Photo, 11), ..InputMediaLivePhoto::new(encoded(FileType::Photo, 22)) };
+        let raw = live.to_raw().unwrap().unwrap();
+        assert!(matches!(
+            raw,
+            RawInputMedia::InputMediaPhoto {
+                live_photo: true,
+                video: Some(_),
+                ..
+            }
+        ));
+        // The live-photo flag and the video share flag bit 2, so
+        // the serialized form must roundtrip whole.
+        use mgngram_tl::{TlDeserialize, TlSerialize};
+        assert_eq!(RawInputMedia::from_bytes(&raw.to_bytes()).unwrap(), raw);
+        let wrong = InputMediaLivePhoto {
+            photo: encoded(FileType::Photo, 11),
+            ..InputMediaLivePhoto::new(encoded(FileType::Photo, 22))
+        };
         assert!(wrong.to_raw().unwrap_err().contains("not Video"));
-        assert_eq!(InputMediaLivePhoto::new("/tmp/v.mp4".into()).to_raw().unwrap(), None);
+        assert_eq!(
+            InputMediaLivePhoto::new("/tmp/v.mp4".into())
+                .to_raw()
+                .unwrap(),
+            None
+        );
 
-        for media in ["https://example.com/v.mp4".to_owned(), encoded(FileType::Video, 33)] {
-            let video = InputMediaVideo { video_cover: Some(encoded(FileType::Photo, 44)), video_start_timestamp: Some(7), ..InputMediaVideo::new(media) };
+        for media in [
+            "https://example.com/v.mp4".to_owned(),
+            encoded(FileType::Video, 33),
+        ] {
+            let video = InputMediaVideo {
+                video_cover: Some(encoded(FileType::Photo, 44)),
+                video_start_timestamp: Some(7),
+                ..InputMediaVideo::new(media)
+            };
             let raw = video.to_raw().unwrap().unwrap();
             assert!(format!("{raw:?}").contains("video_timestamp: Some(7)"));
             assert!(format!("{raw:?}").contains("id: 44"));
         }
         let wrong = InputMediaPhoto::new(encoded(FileType::Video, 55));
         assert!(wrong.to_raw().unwrap_err().contains("not Photo"));
-        assert_eq!(InputMediaPhoto::new("/tmp/a.jpg".into()).to_raw().unwrap(), None);
+        assert_eq!(
+            InputMediaPhoto::new("/tmp/a.jpg".into()).to_raw().unwrap(),
+            None
+        );
     }
 
     #[test]
     fn raw_roundtrips_through_base_enum() {
         let raw = RawInputMedia::InputMediaDice {
-            emoticon: "🎲".to_owned(),
+            emoticon: "\u{1f3b2}".to_owned(),
         };
         let value = InputMedia::from_raw(raw.clone());
         assert!(matches!(value, InputMedia::Other(_)));
@@ -797,5 +915,95 @@ mod tests {
         let value = InputMedia::from_raw(raw.clone());
         assert!(matches!(value, InputMedia::Link(_)));
         assert_eq!(value.to_raw().unwrap(), Some(raw));
+    }
+
+    #[test]
+    fn from_raw_fills_carried_fields() {
+        let raw = RawInputMedia::InputMediaPhotoExternal {
+            spoiler: true,
+            url: "https://example.com/a.jpg".to_owned(),
+            ttl_seconds: None,
+        };
+        let InputMedia::Photo(photo) = InputMedia::from_raw(raw) else {
+            panic!("photo external must classify as Photo");
+        };
+        assert_eq!(photo.media, "https://example.com/a.jpg");
+        assert_eq!(photo.has_spoiler, Some(true));
+
+        let raw = RawInputMedia::InputMediaPhoto {
+            spoiler: false,
+            live_photo: true,
+            id: Box::new(RawInputPhoto::InputPhotoEmpty),
+            ttl_seconds: None,
+            video: None,
+        };
+        assert!(matches!(
+            InputMedia::from_raw(raw),
+            InputMedia::LivePhoto(_)
+        ));
+
+        let raw = RawInputMedia::InputMediaGeoLive {
+            stopped: false,
+            geo_point: Box::new(RawInputGeoPoint::InputGeoPoint {
+                lat: 1.5,
+                long: 2.5,
+                accuracy_radius: Some(10),
+            }),
+            heading: Some(90),
+            period: Some(60),
+            proximity_notification_radius: Some(100),
+        };
+        let InputMedia::Location(location) = InputMedia::from_raw(raw.clone()) else {
+            panic!("geo live must classify as Location");
+        };
+        assert_eq!(location.latitude, Some(1.5));
+        assert_eq!(location.longitude, Some(2.5));
+        assert_eq!(location.accuracy_radius, Some(10));
+        assert_eq!(location.live_period, Some(60));
+        assert_eq!(location.heading, Some(90));
+        assert_eq!(location.proximity_alert_radius, Some(100));
+        assert_eq!(location.to_raw().unwrap(), raw);
+
+        let raw = RawInputMedia::InputMediaVenue {
+            geo_point: Box::new(RawInputGeoPoint::InputGeoPointEmpty),
+            title: "t".to_owned(),
+            address: "a".to_owned(),
+            provider: "foursquare".to_owned(),
+            venue_id: "f".to_owned(),
+            venue_type: "food".to_owned(),
+        };
+        let InputMedia::Venue(venue) = InputMedia::from_raw(raw.clone()) else {
+            panic!("venue must classify as Venue");
+        };
+        assert_eq!(venue.latitude, None);
+        assert_eq!(venue.longitude, None);
+        assert_eq!(venue.title, "t");
+        assert_eq!(venue.foursquare_id.as_deref(), Some("f"));
+        assert_eq!(venue.foursquare_type.as_deref(), Some("food"));
+        assert_eq!(venue.to_raw().unwrap(), raw);
+    }
+
+    #[test]
+    fn sticker_emoji_is_retained_and_wrong_type_errors() {
+        // The emoji only reaches the wire as the uploaded
+        // document's sticker attribute, which is client upload
+        // work; the field itself is never dropped here.
+        let sticker = InputMediaSticker {
+            emoji: "\u{1f3b2}".to_owned(),
+            ..InputMediaSticker::new(encoded(FileType::Sticker, 66))
+        };
+        assert_eq!(sticker.emoji, "\u{1f3b2}");
+        assert!(matches!(
+            sticker.to_raw().unwrap(),
+            Some(RawInputMedia::InputMediaDocument { .. })
+        ));
+        let wrong = InputMediaSticker::new(encoded(FileType::Photo, 77));
+        assert!(wrong.to_raw().unwrap_err().contains("not Sticker"));
+        let local = InputMediaSticker {
+            emoji: "\u{1f525}".to_owned(),
+            ..InputMediaSticker::new("/tmp/a.webp".to_owned())
+        };
+        assert_eq!(local.to_raw().unwrap(), None);
+        assert_eq!(local.emoji, "\u{1f525}");
     }
 }
