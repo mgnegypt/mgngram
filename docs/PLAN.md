@@ -6,7 +6,7 @@
 
 ## الحالة الحالية (2026-12-24)
 
-- `main` عند `fae624e` بعد دمج PR رقم 52 (دفعة types رقم 12:
+- `main` عند `cf7b35e` بعد دمج PR رقم 52 (دفعة types رقم 12:
   BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
   subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
   53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
@@ -16,8 +16,8 @@
   InputCredentials وInputInvoice وInputInvoiceMessageContent
   التسعة) اتدمجت في PR رقم 54، ودفعة types رقم 15 (أنواع
   InputChatPhoto وInputChecklist وInputMessageContent
-  وInputPhoneContact الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج.
-  **1995 اختبار** ناجح محليًا (340 في mgngram و1652 في
+  وInputPhoneContact الاثنا عشر) اتدمجت في PR رقم 55، ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) مفتوحة للمراجعة وموافقة الدمج.
+  **1999 اختبار** ناجح محليًا (344 في mgngram و1652 في
   mgngram-tl و3 wire) قبل CI. bound methods وحقل matches معلنة
   لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
