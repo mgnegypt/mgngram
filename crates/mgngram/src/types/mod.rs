@@ -9,7 +9,6 @@
 pub mod auth;
 pub mod bot;
 pub mod chat;
-pub mod chat_member;
 pub mod content;
 pub mod input_content;
 pub mod input_payments;
@@ -37,12 +36,6 @@ pub use bot::{
     MenuButtonWebApp,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
-pub use chat_member::{
-    ChatAdminWithInviteLinks, ChatInviteLink, ChatJoinRequest, ChatJoinResult,
-    ChatJoinResultDeclined, ChatJoinResultGuardBotApprovalRequired, ChatJoinResultRequestSent,
-    ChatJoinResultSuccess, ChatJoiner, ChatMember, ChatMemberRaw, ChatMemberUpdated,
-    FailedToAddMember,
-};
 pub use content::{FormattedText, MessageContent, Widget};
 pub use input_content::{
     InputChatPhoto, InputChatPhotoAnimation, InputChatPhotoPrevious, InputChatPhotoStatic,
