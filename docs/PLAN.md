@@ -31,7 +31,7 @@
   اتدمجت في PR رقم 60 عند `main` رقم `560dde1`، ودفعة types
   رقم 20 (عائلة stickers/gifts: StickerSet وInputSticker وعائلة
   Gift والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
-  للمراجعة وموافقة الدمج، و2048 اختبار محليًا على فرعها.
+  للمراجعة وموافقة الدمج، و2050 اختبار محليًا على فرعها.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell

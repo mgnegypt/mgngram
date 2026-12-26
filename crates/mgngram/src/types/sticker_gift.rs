@@ -1352,6 +1352,7 @@ impl Gift {
                 assigned,
                 from_offer,
                 craft,
+                name_hidden,
                 gift,
                 can_export_at,
                 transfer_stars,
@@ -1363,7 +1364,7 @@ impl Gift {
                 can_resell_at,
                 drop_original_details_stars,
                 can_craft_at,
-                ..
+                message,
             } => {
                 let mut parsed = Self::from_star_gift((**gift).clone());
                 parsed.origin = if *from_offer {
@@ -1422,6 +1423,16 @@ impl Gift {
                 parsed.drop_original_details_star_count = drop_original_details_stars
                     .filter(|v| *v != 0)
                     .or(parsed.drop_original_details_star_count);
+                // Kurigram's unique branch omits these two fields
+                // although the TL constructor carries them and the
+                // regular branch copies them; keep them, declared.
+                if *name_hidden {
+                    parsed.is_name_hidden = Some(true);
+                    parsed.is_private = Some(true);
+                }
+                if let Some(message) = message {
+                    parsed.text = Some(FormattedText::from_raw(message));
+                }
                 parsed
             }
             _ => return None,
@@ -1753,8 +1764,10 @@ impl UpgradedGiftPurchaseOfferRejected {
 }
 
 /// Kurigram's `StickerSet`. Kurigram's messages-set parser also
-/// caches the set name and may fetch the thumb document; both are
-/// client work. `thumbs` stays absent until that fetch exists.
+/// caches the set name and may fetch a thumb document that is not
+/// in `documents`; both are client work. A thumb document already
+/// in `documents`, or the first document when no thumb id is set,
+/// parses here exactly as Kurigram does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickerSet {
     pub id: i64,
@@ -1770,6 +1783,10 @@ pub struct StickerSet {
     pub is_allowed_as_chat_emoji_status: Option<bool>,
     pub needs_repainting: Option<bool>,
     pub raw: Option<Box<RawStickerSet>>,
+    /// Whole `messages.StickerSet` wrapper when parsed from one,
+    /// Kurigram's `raw` for that path; packs, keywords and the
+    /// original documents roundtrip through it.
+    pub raw_messages: Option<Box<RawMessagesStickerSet>>,
 }
 
 impl StickerSet {
@@ -1808,6 +1825,7 @@ impl StickerSet {
             is_allowed_as_chat_emoji_status: Some(*channel_emoji_status),
             needs_repainting: Some(*text_color),
             raw: Some(Box::new(raw.clone())),
+            raw_messages: None,
         }
     }
 
@@ -1818,7 +1836,7 @@ impl StickerSet {
     }
 
     /// Kurigram `_parse_messages_set` without the name cache and
-    /// thumb fetch.
+    /// without fetching a thumb document absent from `documents`.
     #[must_use]
     pub fn from_messages_raw(raw: &RawMessagesStickerSet) -> Option<Self> {
         let RawMessagesStickerSet::StickerSet { set, documents, .. } = raw else {
@@ -1831,7 +1849,27 @@ impl StickerSet {
                 .filter_map(|doc| Sticker::from_raw((**doc).clone()))
                 .collect(),
         );
+        let thumb_document_id = match &**set {
+            RawStickerSet::StickerSet {
+                thumb_document_id, ..
+            } => *thumb_document_id,
+        };
+        let thumb = match thumb_document_id.filter(|id| *id != 0) {
+            Some(id) => documents.iter().find(|doc| {
+                matches!(&***doc, mgngram_tl::generated::types::Document::Document { id: doc_id, .. } if *doc_id == id)
+            }),
+            // Kurigram falls back to the first document.
+            None => documents.first(),
+        };
+        parsed.thumbs = thumb.and_then(|doc| Thumbnail::parse_document(doc));
+        parsed.raw_messages = Some(Box::new(raw.clone()));
         Some(parsed)
+    }
+
+    /// Whole `messages.StickerSet` wrapper, when parsed from one.
+    #[must_use]
+    pub fn to_messages_raw(&self) -> Option<RawMessagesStickerSet> {
+        self.raw_messages.as_deref().cloned()
     }
 
     /// Kurigram `StickerSet.link`.
@@ -2367,5 +2405,126 @@ mod tests {
                 attributes: Vec::new(),
             });
         assert_eq!(variants.models.len(), 0);
+    }
+
+    #[test]
+    fn unique_gift_action_keeps_message_and_name_hidden() {
+        let action = RawMessageAction::MessageActionStarGiftUnique {
+            upgrade: false,
+            transferred: false,
+            saved: false,
+            refunded: false,
+            prepaid_upgrade: false,
+            assigned: false,
+            from_offer: false,
+            craft: false,
+            name_hidden: true,
+            gift: Box::new(RawStarGift::StarGiftUnique {
+                require_premium: false,
+                resale_ton_only: false,
+                theme_available: false,
+                burned: false,
+                crafted: false,
+                onchain_sale: false,
+                fixed_sale: false,
+                my_sale: false,
+                offer_min_amount: None,
+                fee_bps: None,
+                id: 100,
+                gift_id: 42,
+                title: "Gift".to_owned(),
+                slug: "gift-1".to_owned(),
+                num: 1,
+                owner_id: None,
+                owner_name: None,
+                owner_address: None,
+                attributes: Vec::new(),
+                availability_issued: 1,
+                availability_total: 10,
+                gift_address: None,
+                resell_amount: None,
+                released_by: None,
+                value_amount: None,
+                value_currency: None,
+                value_usd_amount: None,
+                theme_peer: None,
+                peer_color: None,
+                host_id: None,
+                offer_min_stars: None,
+                craft_chance_permille: None,
+            }),
+            can_export_at: None,
+            transfer_stars: None,
+            from_id: None,
+            peer: None,
+            saved_id: None,
+            resale_amount: None,
+            can_transfer_at: None,
+            can_resell_at: None,
+            drop_original_details_stars: None,
+            can_craft_at: None,
+            message: Some(Box::new(RawTextWithEntities::TextWithEntities {
+                text: "for you".to_owned(),
+                entities: Vec::new(),
+            })),
+        };
+        let gift = Gift::from_action(action).expect("unique gift action parses");
+        assert_eq!(gift.is_name_hidden, Some(true));
+        assert_eq!(gift.is_private, Some(true));
+        assert_eq!(gift.text.as_ref().map(|t| t.text.as_str()), Some("for you"));
+    }
+
+    #[test]
+    fn messages_sticker_set_thumb_fallback_and_wrapper_raw() {
+        use mgngram_tl::generated::types::{
+            PhotoSize as RawPhotoSize, StickerKeyword as RawStickerKeyword,
+            StickerPack as RawStickerPack,
+        };
+        let mut doc = document();
+        if let RawDocument::Document { thumbs, .. } = &mut doc {
+            *thumbs = Some(vec![Box::new(RawPhotoSize::PhotoSize {
+                r#type: "s".to_owned(),
+                w: 100,
+                h: 100,
+                size: 1000,
+            })]);
+        }
+        let inner = RawStickerSet::StickerSet {
+            archived: false,
+            official: false,
+            masks: false,
+            emojis: false,
+            text_color: false,
+            channel_emoji_status: false,
+            creator: false,
+            installed_date: None,
+            id: 1,
+            access_hash: 2,
+            title: "Set".to_owned(),
+            short_name: "myset".to_owned(),
+            thumbs: None,
+            thumb_dc_id: None,
+            thumb_version: None,
+            thumb_document_id: None,
+            count: 1,
+            hash: 4,
+        };
+        let wrapper = RawMessagesStickerSet::StickerSet {
+            set: Box::new(inner),
+            packs: vec![Box::new(RawStickerPack::StickerPack {
+                emoticon: "x".to_owned(),
+                documents: vec![555],
+            })],
+            keywords: vec![Box::new(RawStickerKeyword::StickerKeyword {
+                document_id: 555,
+                keyword: vec!["hi".to_owned()],
+            })],
+            documents: vec![Box::new(doc)],
+        };
+        let set = StickerSet::from_messages_raw(&wrapper).expect("messages set parses");
+        let thumbs = set.thumbs.as_ref().expect("first document thumb fallback");
+        assert_eq!(thumbs.len(), 1);
+        assert_eq!((thumbs[0].width, thumbs[0].height), (100, 100));
+        assert_eq!(set.to_messages_raw(), Some(wrapper));
     }
 }
