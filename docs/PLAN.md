@@ -27,10 +27,11 @@
   وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
   اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
   وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59
-  عند `main` رقم `230c53e`، ودفعة types رقم 19 (عائلة
-  InputRichBlock الستة والعشرون: base وListItem وكل فروع
-  PageBlock المسماة في Kurigram) مفتوحة للمراجعة وموافقة
-  الدمج، و2039 اختبار محليًا على فرع دفعة 19.
+  ودفعة types رقم 19 (عائلة InputRichBlock الستة والعشرون)
+  اتدمجت في PR رقم 60 عند `main` رقم `560dde1`، ودفعة types
+  رقم 20 (عائلة stickers/gifts: StickerSet وInputSticker وعائلة
+  Gift والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
+  للمراجعة وموافقة الدمج، و2048 اختبار محليًا على فرعها.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell
