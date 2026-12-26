@@ -23,6 +23,7 @@ pub mod message;
 pub mod payments;
 pub mod privacy;
 pub mod service;
+pub mod sticker_gift;
 pub mod story;
 pub mod user;
 
@@ -109,6 +110,20 @@ pub use privacy::{
     InputPrivacyRuleDisallowUsers,
 };
 pub use service::ServiceAction;
+pub use sticker_gift::{
+    AcceptedGiftTypes, AuctionBid, AuctionRound, AuctionState, AuctionStateActive,
+    AuctionStateFinished, CheckedGiftCode, CraftGiftResult, CraftGiftResultFail,
+    CraftGiftResultSuccess, Gift, GiftAttribute, GiftAuction, GiftAuctionState, GiftCollection,
+    GiftPurchaseLimit, GiftRaw, GiftResaleParameters, GiftResalePrice, GiftResalePriceStar,
+    GiftResalePriceTon, GiftUpgradePreview, GiftUpgradePrice, GiftUpgradeVariants, GiftedGrams,
+    GiftedPremium, GiftedStars, InputSticker, PremiumGiftCode, StickerSet,
+    UniqueGiftBackdropColors, UpgradedGiftAttributeId, UpgradedGiftAttributeIdBackdrop,
+    UpgradedGiftAttributeIdModel, UpgradedGiftAttributeIdSymbol, UpgradedGiftAttributeRarity,
+    UpgradedGiftAttributeRarityEpic, UpgradedGiftAttributeRarityLegendary,
+    UpgradedGiftAttributeRarityPerMille, UpgradedGiftAttributeRarityRare,
+    UpgradedGiftAttributeRarityUncommon, UpgradedGiftOriginalDetails, UpgradedGiftPurchaseOffer,
+    UpgradedGiftPurchaseOfferRejected, UpgradedGiftValueInfo,
+};
 pub use story::Story;
 pub use user::{EmojiStatus, Restriction, User, Username, VerificationStatus};
 
