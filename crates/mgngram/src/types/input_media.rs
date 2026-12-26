@@ -351,6 +351,13 @@ document_to_raw!(
     |_: &InputMediaDocument| None
 );
 impl InputMediaVideo {
+    /// Convert to the raw constructor, preserving a received raw
+    /// whole and yielding `None` for a local path awaiting upload.
+    ///
+    /// # Errors
+    ///
+    /// A named error when a decoded file id has the wrong type or
+    /// lacks its media id or access hash.
     pub fn to_raw(&self) -> Result<Option<RawInputMedia>, String> {
         if let Some(raw) = &self.raw {
             return Ok(Some((**raw).clone()));
@@ -842,11 +849,17 @@ mod tests {
         let mut id = FileId::new(file_type, 2);
         id.media_id = Some(media_id);
         id.access_hash = Some(99);
+        id.volume_id = Some(777);
+        id.local_id = Some(888);
+        id.thumbnail_source = Some(crate::file_id::ThumbnailSource::Legacy);
+        id.secret = Some(999);
         id.encode().unwrap()
     }
 
     #[test]
     fn live_photo_video_cover_and_wrong_type_regressions() {
+        use mgngram_tl::{TlDeserialize, TlSerialize};
+
         let live = InputMediaLivePhoto {
             photo: encoded(FileType::Photo, 11),
             ..InputMediaLivePhoto::new(encoded(FileType::Video, 22))
@@ -862,7 +875,6 @@ mod tests {
         ));
         // The live-photo flag and the video share flag bit 2, so
         // the serialized form must roundtrip whole.
-        use mgngram_tl::{TlDeserialize, TlSerialize};
         assert_eq!(RawInputMedia::from_bytes(&raw.to_bytes()).unwrap(), raw);
         let wrong = InputMediaLivePhoto {
             photo: encoded(FileType::Photo, 11),
