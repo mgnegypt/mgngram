@@ -4,9 +4,9 @@
 مش على الذاكرة. قائمة البنود الكاملة في [PARITY.md](PARITY.md)، والبند ما
 بيتعلمش عليه غير لما يتنفذ ويتختبر.
 
-## الحالة الحالية (2026-12-25)
+## الحالة الحالية (2026-12-26)
 
-- `main` عند `919a1ba` بعد دمج PR رقم 52 (دفعة types رقم 12:
+- `main` عند `560dde1` بعد دمج PR رقم 52 (دفعة types رقم 12:
   BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
   subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
   53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
@@ -21,20 +21,16 @@
   وChatMemberUpdated وChatInviteLink وChatJoinRequest
   وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
   وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
-  رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
-  ودفعة types رقم 17 (أنواع stories/media: AreaPosition
-  وMediaArea وLivePhoto وStoryView وStoriesStealthMode
-  وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
-  اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
-  وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59
-  عند `main` رقم `230c53e`، ودفعة types رقم 19 (عائلة
-  InputRichBlock الستة والعشرون: base وListItem وكل فروع
-  PageBlock المسماة في Kurigram) مفتوحة للمراجعة وموافقة
-  الدمج، و2039 اختبار محليًا على فرع دفعة 19.
-  bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
-  InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
-  وحقول RichText وRichBlockCaption وRichBlockTableCell
-  وRichMessageButton شايلة raw TL صريح لحد دفعاتها.
+  رقم 17 (أنواع stories/media: AreaPosition وMediaArea
+  وLivePhoto وStoryView وStoriesStealthMode وAnimatedChatPhoto
+  وChatPhotoSticker وإكمال ChatPhoto) اتدمجت في PR رقم 58،
+  ودفعة types رقم 18 (عائلة InlineQuery) اتدمجت في PR رقم 59،
+  ودفعة types رقم 19 (عائلة InputRichBlock) اتدمجت في PR رقم 60،
+  ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) مفتوحة
+  للمراجعة وموافقة الدمج في PR رقم 57 بعد مزامنتها على `main`
+  رقم `560dde1`. **2046 اختبار**
+  (391 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 16. bound methods وحقل matches معلنة
+  لدفعات لاحقة.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
