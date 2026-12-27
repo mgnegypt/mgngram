@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod bot;
+pub mod business_account;
 pub mod chat;
 pub mod chat_member;
 pub mod content;
@@ -39,6 +40,12 @@ pub use bot::{
     BotCommandScopeChatAdministrators, BotCommandScopeChatMember, BotCommandScopeDefault,
     CallbackData, CallbackQuery, MenuButton, MenuButtonCommands, MenuButtonDefault,
     MenuButtonWebApp,
+};
+pub use business_account::{
+    Birthday, BotVerification, BusinessBotRights, BusinessConnection, BusinessIntro,
+    BusinessMessage, BusinessMessageRaw, BusinessRecipients, BusinessWeeklyOpen,
+    BusinessWorkingHours, ChatSettings, EmojiType, EmojiTypeCustomEmoji, EmojiTypeEmoji,
+    GlobalPrivacySettings, PrivacyRule, UserRating,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use chat_member::{

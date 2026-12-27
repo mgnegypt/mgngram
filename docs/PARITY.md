@@ -777,7 +777,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Audio`
 - [ ] `AvailableEffect`
 - [ ] `BoostsStatus`
-- [ ] `BusinessMessage`
+- [x] `BusinessMessage`
 - [ ] `ChatBackground`
 - [ ] `ChatBoost`
 - [ ] `ChatHasProtectedContentDisableRequested`
@@ -999,14 +999,14 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Update`
 - [x] `AcceptedGiftTypes`
 - [x] `AnimatedChatPhoto`
-- [ ] `Birthday`
-- [ ] `BotVerification`
-- [ ] `BusinessBotRights`
-- [ ] `BusinessConnection`
-- [ ] `BusinessIntro`
-- [ ] `BusinessRecipients`
-- [ ] `BusinessWeeklyOpen`
-- [ ] `BusinessWorkingHours`
+- [x] `Birthday`
+- [x] `BotVerification`
+- [x] `BusinessBotRights`
+- [x] `BusinessConnection`
+- [x] `BusinessIntro`
+- [x] `BusinessRecipients`
+- [x] `BusinessWeeklyOpen`
+- [x] `BusinessWorkingHours`
 - [ ] `Chat`
 - [x] `ChatAdminWithInviteLinks`
 - [x] `ChatAdministratorRights`
@@ -1081,7 +1081,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ChatPhoto`
 - [x] `ChatPhotoSticker`
 - [ ] `ChatReactions`
-- [ ] `ChatSettings`
+- [x] `ChatSettings`
 - [ ] `ChatShareTheme`
 - [ ] `ChatShareThemeEmoji`
 - [ ] `ChatShareThemeUniqueGift`
@@ -1097,19 +1097,19 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `CommunityPermissions`
 - [ ] `Dialog`
 - [ ] `EmojiStatus`
-- [ ] `EmojiType`
-- [ ] `EmojiTypeEmoji`
-- [ ] `EmojiTypeCustomEmoji`
+- [x] `EmojiType`
+- [x] `EmojiTypeEmoji`
+- [x] `EmojiTypeCustomEmoji`
 - [x] `FailedToAddMember`
 - [ ] `Folder`
 - [ ] `FolderInviteLink`
 - [ ] `FoundContacts`
-- [ ] `GlobalPrivacySettings`
+- [x] `GlobalPrivacySettings`
 - [ ] `GroupCallMember`
 - [ ] `HistoryCleared`
 - [ ] `PhoneCallEnded`
 - [ ] `PhoneCallStarted`
-- [ ] `PrivacyRule`
+- [x] `PrivacyRule`
 - [x] `Restriction`
 - [x] `StoriesStealthMode`
 - [ ] `TonWalletOwnershipProof`
@@ -1119,7 +1119,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `TonWalletState`
 - [ ] `Link`
 - [ ] `User`
-- [ ] `UserRating`
+- [x] `UserRating`
 - [ ] `UserTonWalletAddress`
 - [x] `Username`
 - [ ] `VerificationStatus`
