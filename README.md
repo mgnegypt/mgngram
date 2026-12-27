@@ -58,7 +58,7 @@ StickerSet وInputSticker وعائلة Gift والمزادات وإعادة ال
 business/account: أنواع Business وBirthday وBotVerification
 وGlobalPrivacySettings وPrivacyRule وUserRating وعائلة
 EmojiType وChatSettings، ستة عشر بندًا) مفتوحة للمراجعة
-وموافقة الدمج، و**2072 اختبار** على فرعها. المكتبة لسه مش
+وموافقة الدمج، و**2073 اختبار** على فرعها. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.

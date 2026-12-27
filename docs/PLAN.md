@@ -35,8 +35,8 @@
   وBotVerification وGlobalPrivacySettings وPrivacyRule
   وUserRating وعائلة EmojiType الثلاثة وChatSettings،
   ستة عشر بندًا) مفتوحة للمراجعة وموافقة الدمج.
-  **2072 اختبار**
-  (417 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 21.
+  **2073 اختبار**
+  (418 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 21.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell

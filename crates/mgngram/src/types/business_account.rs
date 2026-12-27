@@ -210,7 +210,8 @@ impl BusinessIntro {
             sticker: self
                 .sticker
                 .as_ref()
-                .and_then(|sticker| sticker.raw.clone()),
+                .and_then(Sticker::to_raw)
+                .map(Box::new),
         }
     }
 }
@@ -1070,6 +1071,32 @@ mod tests {
         assert_eq!(intro.text.as_deref(), Some("Welcome"));
         assert!(intro.sticker.is_none());
         assert_eq!(intro.to_raw(), raw);
+    }
+
+    #[test]
+    fn business_intro_hand_built_sticker_is_rebuilt_not_dropped() {
+        let document = RawDocument::Document {
+            id: 7,
+            access_hash: 8,
+            file_reference: vec![1, 2, 3],
+            date: 1_700_000_000,
+            mime_type: "application/x-tgsticker".to_owned(),
+            size: 100,
+            thumbs: None,
+            video_thumbs: None,
+            dc_id: 4,
+            attributes: Vec::new(),
+        };
+        let mut sticker = Sticker::from_raw(document).expect("sticker document parses");
+        sticker.raw = None;
+        let intro = BusinessIntro {
+            title: Some("Shop".to_owned()),
+            text: None,
+            sticker: Some(sticker),
+            raw: None,
+        };
+        let RawBusinessIntro::BusinessIntro { sticker, .. } = intro.to_raw();
+        assert!(sticker.is_some());
     }
 
     #[test]
