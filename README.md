@@ -34,7 +34,7 @@ supergroup في الفلاتر، وcursors الـdifference ما بترجعش ل
 اللي لسه معلن لمرحلة 6: `linked_channel` محتاج ChatFull من methods
 المرحلة 6، وDC migration الكاملة مع طبقة methods.
 
-عند `main` رقم `230c53e` بعد دمج PR رقم 52
+عند `main` رقم `560dde1` بعد دمج PR رقم 52
 (دفعة types رقم 12: BotCommand وBotCommandScope وMenuButton
 وCallbackQuery) وPR رقم 53 (دفعة types رقم 13: أنواع
 InputPrivacyRule) وPR رقم 51 (كشف `subscription_period` على
@@ -47,15 +47,12 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وChatMemberUpdated وChatInviteLink وChatJoinRequest
 وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
 وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
-رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
-ودفعة types رقم 17 (أنواع stories/media: AreaPosition
-وMediaArea وLivePhoto وStoryView وStoriesStealthMode
-وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
-اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
-وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59، ودفعة types رقم 19 (عائلة InputRichBlock) في PR رقم 60 مفتوحة للمراجعة، و2039 اختبار محليًا على فرعها،
-ودفعة types رقم 19 (عائلة InputRichBlock الستة والعشرون)
-مفتوحة للمراجعة وموافقة الدمج، وعدد الاختبارات بيتحقق منه
-CI على فرع دفعة 19. المكتبة لسه مش
+رقم 17 (أنواع stories/media) اتدمجت في PR رقم 58، ودفعة
+types رقم 18 (عائلة InlineQuery) اتدمجت في PR رقم 59، ودفعة
+types رقم 19 (عائلة InputRichBlock) اتدمجت في PR رقم 60، ودفعة
+types رقم 16 (عائلة InputMedia) مفتوحة للمراجعة وموافقة
+الدمج في PR رقم 57 بعد مزامنتها على `main` رقم `560dde1`:
+**2046 اختبار** على فرع دفعة 16. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
