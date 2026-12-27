@@ -30,8 +30,13 @@
   PR رقم 57 عند `main` رقم `1545102`، ودفعة types رقم 20
   (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
   والمزادات وإعادة البيع والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
-  `main` رقم `bc60bdb`. **2062 اختبار**
-  (407 في mgngram و1652 في mgngram-tl و3 wire) على `main`.
+  `main` رقم `bc60bdb`، ودفعة types رقم 21 (عائلة
+  business/account: أنواع Business السبعة وBirthday
+  وBotVerification وGlobalPrivacySettings وPrivacyRule
+  وUserRating وعائلة EmojiType الثلاثة وChatSettings،
+  ستة عشر بندًا) مفتوحة للمراجعة وموافقة الدمج.
+  **2073 اختبار**
+  (418 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 21.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell
