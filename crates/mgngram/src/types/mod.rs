@@ -12,6 +12,7 @@ pub mod business_account;
 pub mod chat;
 pub mod chat_member;
 pub mod content;
+pub mod forum_topic;
 pub mod inline;
 pub mod input_content;
 pub mod input_media;
@@ -55,6 +56,10 @@ pub use chat_member::{
     FailedToAddMember,
 };
 pub use content::{FormattedText, MessageContent, Widget};
+pub use forum_topic::{
+    DirectMessagesTopic, ForumTopic, ForumTopicClosed, ForumTopicCreated, ForumTopicEdited,
+    ForumTopicReopened, GeneralForumTopicHidden, GeneralForumTopicUnhidden,
+};
 pub use inline::{
     ChosenInlineResult, InlineQuery, InlineQueryResult, InlineQueryResultAnimation,
     InlineQueryResultArticle, InlineQueryResultAudio, InlineQueryResultCachedAnimation,
