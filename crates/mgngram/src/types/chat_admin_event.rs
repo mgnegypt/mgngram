@@ -82,12 +82,36 @@ fn resolve_peer_chat(
     chats: &[Box<RawChat>],
     peer: &RawPeer,
 ) -> Option<Chat> {
-    let raw_id = match peer {
-        RawPeer::PeerUser { user_id } => *user_id,
-        RawPeer::PeerChat { chat_id } => *chat_id,
-        RawPeer::PeerChannel { channel_id } => *channel_id,
-    };
-    resolve_member(users, chats, raw_id)
+    // Match on the peer constructor, as Kurigram's `_parse_chat`
+    // does: a bare numeric id can collide across user, basic-group
+    // and channel namespaces, and resolving by number alone could
+    // return the wrong peer.
+    match peer {
+        RawPeer::PeerUser { user_id } => users
+            .iter()
+            .find(|user| matches!(&***user, RawUser::User { id, .. } if id == user_id))
+            .and_then(|user| Chat::from_raw_user((**user).clone())),
+        RawPeer::PeerChat { chat_id } => chats
+            .iter()
+            .find(|chat| {
+                matches!(
+                    &***chat,
+                    RawChat::Chat { id, .. } | RawChat::ChatForbidden { id, .. }
+                        if id == chat_id
+                )
+            })
+            .and_then(|chat| Chat::from_raw_chat((**chat).clone())),
+        RawPeer::PeerChannel { channel_id } => chats
+            .iter()
+            .find(|chat| {
+                matches!(
+                    &***chat,
+                    RawChat::Channel { id, .. } | RawChat::ChannelForbidden { id, .. }
+                        if id == channel_id
+                )
+            })
+            .and_then(|chat| Chat::from_raw_chat((**chat).clone())),
+    }
 }
 
 fn parse_message(raw: &RawMessage, users: &[Box<RawUser>], chats: &[Box<RawChat>]) -> Message {
@@ -1320,179 +1344,179 @@ impl ChatEvent {
 
     /// The populated action as the [`ChatEventAction`] family, or
     /// `Unsupported` with the raw action when Kurigram has no class
-    /// for it.
+    /// for it. `None` when no action field is populated and no raw
+    /// event was received: an absent action stays absent, never an
+    /// invented one.
     #[must_use]
     #[allow(clippy::too_many_lines)] // One check per action field.
-    pub fn action_detail(&self) -> ChatEventAction {
+    pub fn action_detail(&self) -> Option<ChatEventAction> {
         if let Some(action) = &self.message_edited {
-            return ChatEventAction::MessageEdited(Box::new(action.clone()));
+            return Some(ChatEventAction::MessageEdited(Box::new(action.clone())));
         }
         if let Some(action) = &self.message_deleted {
-            return ChatEventAction::MessageDeleted(Box::new(action.clone()));
+            return Some(ChatEventAction::MessageDeleted(Box::new(action.clone())));
         }
         if let Some(action) = &self.message_pinned {
-            return ChatEventAction::MessagePinned(Box::new(action.clone()));
+            return Some(ChatEventAction::MessagePinned(Box::new(action.clone())));
         }
         if let Some(action) = &self.message_unpinned {
-            return ChatEventAction::MessageUnpinned(Box::new(action.clone()));
+            return Some(ChatEventAction::MessageUnpinned(Box::new(action.clone())));
         }
         if let Some(action) = &self.poll_stopped {
-            return ChatEventAction::PollStopped(Box::new(action.clone()));
+            return Some(ChatEventAction::PollStopped(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_joined {
-            return ChatEventAction::MemberJoined(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberJoined(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_joined_by_invite_link {
-            return ChatEventAction::MemberJoinedByInviteLink(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberJoinedByInviteLink(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_joined_by_request {
-            return ChatEventAction::MemberJoinedByRequest(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberJoinedByRequest(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_invited {
-            return ChatEventAction::MemberInvited(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberInvited(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_left {
-            return ChatEventAction::MemberLeft(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberLeft(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_promoted {
-            return ChatEventAction::MemberPromoted(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberPromoted(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_restricted {
-            return ChatEventAction::MemberRestricted(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberRestricted(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_tag_changed {
-            return ChatEventAction::MemberTagChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberTagChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.member_subscription_extended {
-            return ChatEventAction::MemberSubscriptionExtended(Box::new(action.clone()));
+            return Some(ChatEventAction::MemberSubscriptionExtended(Box::new(action.clone())));
         }
         if let Some(action) = &self.available_reactions_changed {
-            return ChatEventAction::AvailableReactionsChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::AvailableReactionsChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.background_changed {
-            return ChatEventAction::BackgroundChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::BackgroundChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.description_changed {
-            return ChatEventAction::DescriptionChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::DescriptionChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.emoji_status_changed {
-            return ChatEventAction::EmojiStatusChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::EmojiStatusChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.linked_chat_changed {
-            return ChatEventAction::LinkedChatChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::LinkedChatChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.location_changed {
-            return ChatEventAction::LocationChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::LocationChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.message_auto_delete_time_changed {
-            return ChatEventAction::MessageAutoDeleteTimeChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::MessageAutoDeleteTimeChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.permissions_changed {
-            return ChatEventAction::PermissionsChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::PermissionsChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.photo_changed {
-            return ChatEventAction::PhotoChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::PhotoChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.slow_mode_delay_changed {
-            return ChatEventAction::SlowModeDelayChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::SlowModeDelayChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.sticker_set_changed {
-            return ChatEventAction::StickerSetChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::StickerSetChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.custom_emoji_sticker_set_changed {
-            return ChatEventAction::CustomEmojiStickerSetChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::CustomEmojiStickerSetChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.title_changed {
-            return ChatEventAction::TitleChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::TitleChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.username_changed {
-            return ChatEventAction::UsernameChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::UsernameChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.active_usernames_changed {
-            return ChatEventAction::ActiveUsernamesChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::ActiveUsernamesChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.accent_color_changed {
-            return ChatEventAction::AccentColorChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::AccentColorChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.profile_accent_color_changed {
-            return ChatEventAction::ProfileAccentColorChanged(Box::new(action.clone()));
+            return Some(ChatEventAction::ProfileAccentColorChanged(Box::new(action.clone())));
         }
         if let Some(action) = &self.has_protected_content_toggled {
-            return ChatEventAction::HasProtectedContentToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::HasProtectedContentToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.invites_toggled {
-            return ChatEventAction::InvitesToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::InvitesToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.is_all_history_available_toggled {
-            return ChatEventAction::IsAllHistoryAvailableToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::IsAllHistoryAvailableToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.has_aggressive_anti_spam_enabled_toggled {
-            return ChatEventAction::HasAggressiveAntiSpamEnabledToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::HasAggressiveAntiSpamEnabledToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.sign_messages_toggled {
-            return ChatEventAction::SignMessagesToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::SignMessagesToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.show_message_sender_toggled {
-            return ChatEventAction::ShowMessageSenderToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::ShowMessageSenderToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.automatic_translation_toggled {
-            return ChatEventAction::AutomaticTranslationToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::AutomaticTranslationToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.invite_link_edited {
-            return ChatEventAction::InviteLinkEdited(Box::new(action.clone()));
+            return Some(ChatEventAction::InviteLinkEdited(Box::new(action.clone())));
         }
         if let Some(action) = &self.invite_link_revoked {
-            return ChatEventAction::InviteLinkRevoked(Box::new(action.clone()));
+            return Some(ChatEventAction::InviteLinkRevoked(Box::new(action.clone())));
         }
         if let Some(action) = &self.invite_link_deleted {
-            return ChatEventAction::InviteLinkDeleted(Box::new(action.clone()));
+            return Some(ChatEventAction::InviteLinkDeleted(Box::new(action.clone())));
         }
         if let Some(action) = &self.video_chat_created {
-            return ChatEventAction::VideoChatCreated(Box::new(action.clone()));
+            return Some(ChatEventAction::VideoChatCreated(Box::new(action.clone())));
         }
         if let Some(action) = &self.video_chat_ended {
-            return ChatEventAction::VideoChatEnded(Box::new(action.clone()));
+            return Some(ChatEventAction::VideoChatEnded(Box::new(action.clone())));
         }
         if let Some(action) = &self.video_chat_mute_new_participants_toggled {
-            return ChatEventAction::VideoChatMuteNewParticipantsToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::VideoChatMuteNewParticipantsToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.video_chat_participant_is_muted_toggled {
-            return ChatEventAction::VideoChatParticipantIsMutedToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::VideoChatParticipantIsMutedToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.video_chat_participant_volume_level_changed {
-            return ChatEventAction::VideoChatParticipantVolumeLevelChanged(Box::new(
+            return Some(ChatEventAction::VideoChatParticipantVolumeLevelChanged(Box::new(
                 action.clone(),
-            ));
+            )));
         }
         if let Some(action) = &self.is_forum_toggled {
-            return ChatEventAction::IsForumToggled(Box::new(action.clone()));
+            return Some(ChatEventAction::IsForumToggled(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_created {
-            return ChatEventAction::ForumTopicCreated(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicCreated(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_edited {
-            return ChatEventAction::ForumTopicEdited(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicEdited(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_toggle_is_closed {
-            return ChatEventAction::ForumTopicToggleIsClosed(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicToggleIsClosed(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_toggle_is_hidden {
-            return ChatEventAction::ForumTopicToggleIsHidden(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicToggleIsHidden(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_deleted {
-            return ChatEventAction::ForumTopicDeleted(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicDeleted(Box::new(action.clone())));
         }
         if let Some(action) = &self.forum_topic_pinned {
-            return ChatEventAction::ForumTopicPinned(Box::new(action.clone()));
+            return Some(ChatEventAction::ForumTopicPinned(Box::new(action.clone())));
         }
         match &self.raw {
             Some(raw) => {
                 let RawChannelAdminLogEvent::ChannelAdminLogEvent { action, .. } = &**raw;
-                ChatEventAction::Unsupported(action.clone())
+                Some(ChatEventAction::Unsupported(action.clone()))
             }
-            None => ChatEventAction::Unsupported(Box::new(
-                RawChannelAdminLogEventAction::ChannelAdminLogEventActionParticipantJoin,
-            )),
+            None => None,
         }
     }
 }
@@ -1832,9 +1856,52 @@ mod tests {
         assert_eq!(parsed.action, ChatEventActionType::Unsupported);
         assert!(matches!(
             parsed.action_detail(),
-            ChatEventAction::Unsupported(_)
+            Some(ChatEventAction::Unsupported(_))
         ));
         assert!(parsed.to_raw().is_some());
+    }
+
+
+    #[test]
+    fn absent_action_detail_is_none_not_invented() {
+        let mut parsed = parse(
+            RawChannelAdminLogEventAction::ChannelAdminLogEventActionChangeTitle {
+                prev_value: "old".to_owned(),
+                new_value: "new".to_owned(),
+            },
+        );
+        parsed.title_changed = None;
+        parsed.raw = None;
+        assert!(parsed.action_detail().is_none());
+    }
+
+    #[test]
+    fn peer_resolution_matches_constructor_not_bare_id() {
+        // Same numeric id in all three namespaces: resolution must
+        // follow the peer constructor, never the bare number.
+        let chats = vec![
+            Box::new(RawChat::ChatForbidden {
+                id: 7,
+                title: "group".to_owned(),
+            }),
+            Box::new(RawChat::ChannelForbidden {
+                broadcast: true,
+                megagroup: false,
+                monoforum: false,
+                id: 7,
+                access_hash: 0,
+                title: "channel".to_owned(),
+                until_date: None,
+            }),
+        ];
+        let group = resolve_peer_chat(&[], &chats, &RawPeer::PeerChat { chat_id: 7 }).unwrap();
+        assert_eq!(group.title.as_deref(), Some("group"));
+        let channel =
+            resolve_peer_chat(&[], &chats, &RawPeer::PeerChannel { channel_id: 7 }).unwrap();
+        assert_eq!(channel.title.as_deref(), Some("channel"));
+        // No user with id 7 was sent, so a user peer stays absent
+        // instead of resolving to the group or channel.
+        assert!(resolve_peer_chat(&[], &chats, &RawPeer::PeerUser { user_id: 7 }).is_none());
     }
 
     #[test]

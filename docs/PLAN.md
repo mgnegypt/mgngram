@@ -32,7 +32,7 @@
   والمزادات وإعادة البيع والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
   `main` رقم `bc60bdb`، ودفعة types رقم 22 (عائلة chat/admin-event:
   ChatEvent وعائلة ChatEventAction وChatEventLogFilters، ستة
-  وخمسون بندًا) مفتوحة للمراجعة. **2068 اختبار**
+  وخمسون بندًا) مفتوحة للمراجعة. **2070 اختبار**
   (413 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 22.
   الأنواع المتداخلة ChatReactions وChatBackground وForumTopic
   شايلة raw TL كامل لحد دفعاتها، ومعرف anti-spam بييجي من

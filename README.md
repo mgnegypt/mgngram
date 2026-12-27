@@ -56,7 +56,7 @@ StickerSet وInputSticker وعائلة Gift والمزادات وإعادة ال
 والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
 `main` رقم `bc60bdb`، ودفعة types رقم 22 (عائلة
 chat/admin-event: ChatEvent وعائلة ChatEventAction
-وChatEventLogFilters) مفتوحة للمراجعة، و**2068 اختبار**
+وChatEventLogFilters) مفتوحة للمراجعة، و**2070 اختبار**
 على فرعها. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
