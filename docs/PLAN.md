@@ -34,9 +34,12 @@
   business/account: أنواع Business السبعة وBirthday
   وBotVerification وGlobalPrivacySettings وPrivacyRule
   وUserRating وعائلة EmojiType الثلاثة وChatSettings،
-  ستة عشر بندًا) مفتوحة للمراجعة وموافقة الدمج.
-  **2073 اختبار**
-  (418 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 21.
+  ستة عشر بندًا) اتدمجت في PR رقم 63 عند `main` رقم
+  `9115c0b`، ودفعة types رقم 23 (عائلة forum/topic:
+  ForumTopic وDirectMessagesTopic وأنواع رسائل الخدمة الستة
+  للمواضيع، ثمانية بنود) مفتوحة للمراجعة وموافقة الدمج.
+  **2078 اختبار**
+  (423 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 23.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell

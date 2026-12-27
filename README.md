@@ -57,8 +57,11 @@ StickerSet وInputSticker وعائلة Gift والمزادات وإعادة ال
 `main` رقم `bc60bdb`، ودفعة types رقم 21 (عائلة
 business/account: أنواع Business وBirthday وBotVerification
 وGlobalPrivacySettings وPrivacyRule وUserRating وعائلة
-EmojiType وChatSettings، ستة عشر بندًا) مفتوحة للمراجعة
-وموافقة الدمج، و**2073 اختبار** على فرعها. المكتبة لسه مش
+EmojiType وChatSettings، ستة عشر بندًا) اتدمجت في PR رقم 63
+عند `main` رقم `9115c0b`، ودفعة types رقم 23 (عائلة
+forum/topic: ForumTopic وDirectMessagesTopic وأنواع رسائل
+الخدمة الستة للمواضيع، ثمانية بنود) مفتوحة للمراجعة
+وموافقة الدمج، و**2078 اختبار** على فرعها. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.

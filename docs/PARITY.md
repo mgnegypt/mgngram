@@ -800,21 +800,21 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `CraftGiftResultFail`
 - [x] `Dice`
 - [ ] `DirectMessagePriceChanged`
-- [ ] `DirectMessagesTopic`
+- [x] `DirectMessagesTopic`
 - [x] `Document`
 - [x] `EphemeralMessageParameters`
 - [x] `ExternalReplyInfo`
 - [ ] `FactCheck`
 - [x] `File`
 - [x] `FormattedText`
-- [ ] `ForumTopic`
-- [ ] `ForumTopicClosed`
-- [ ] `ForumTopicCreated`
-- [ ] `ForumTopicEdited`
-- [ ] `ForumTopicReopened`
+- [x] `ForumTopic`
+- [x] `ForumTopicClosed`
+- [x] `ForumTopicCreated`
+- [x] `ForumTopicEdited`
+- [x] `ForumTopicReopened`
 - [x] `Game`
-- [ ] `GeneralForumTopicHidden`
-- [ ] `GeneralForumTopicUnhidden`
+- [x] `GeneralForumTopicHidden`
+- [x] `GeneralForumTopicUnhidden`
 - [x] `Gift`
 - [x] `GiftAttribute`
 - [x] `GiftAuction`
