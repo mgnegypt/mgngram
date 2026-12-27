@@ -8,8 +8,9 @@
 
 pub mod auth;
 pub mod bot;
-pub mod chat;
+pub mod business_account;
 pub mod chat_admin_event;
+pub mod chat;
 pub mod chat_member;
 pub mod content;
 pub mod inline;
@@ -41,7 +42,12 @@ pub use bot::{
     CallbackData, CallbackQuery, MenuButton, MenuButtonCommands, MenuButtonDefault,
     MenuButtonWebApp,
 };
-pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use business_account::{
+    Birthday, BotVerification, BusinessBotRights, BusinessConnection, BusinessIntro,
+    BusinessMessage, BusinessMessageRaw, BusinessRecipients, BusinessWeeklyOpen,
+    BusinessWorkingHours, ChatSettings, EmojiType, EmojiTypeCustomEmoji, EmojiTypeEmoji,
+    GlobalPrivacySettings, PrivacyRule, UserRating,
+};
 pub use chat_admin_event::{
     ChatEvent, ChatEventAction, ChatEventActionAccentColorChanged,
     ChatEventActionActiveUsernamesChanged, ChatEventActionAutomaticTranslationToggled,
@@ -70,6 +76,7 @@ pub use chat_admin_event::{
     ChatEventActionVideoChatParticipantIsMutedToggled,
     ChatEventActionVideoChatParticipantVolumeLevelChanged, ChatEventLogFilters,
 };
+pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
 pub use chat_member::{
     ChatAdminWithInviteLinks, ChatInviteLink, ChatJoinRequest, ChatJoinResult,
     ChatJoinResultDeclined, ChatJoinResultGuardBotApprovalRequired, ChatJoinResultRequestSent,
