@@ -4,9 +4,9 @@
 مش على الذاكرة. قائمة البنود الكاملة في [PARITY.md](PARITY.md)، والبند ما
 بيتعلمش عليه غير لما يتنفذ ويتختبر.
 
-## الحالة الحالية (2026-12-25)
+## الحالة الحالية (2026-12-26)
 
-- `main` عند `919a1ba` بعد دمج PR رقم 52 (دفعة types رقم 12:
+- `main` عند `560dde1` بعد دمج PR رقم 52 (دفعة types رقم 12:
   BotCommand وBotCommandScope بسبع subclasses وMenuButton بثلاث
   subclasses وCallbackQuery بـ`CallbackData::Text/Bytes`) وPR رقم
   53 (دفعة types رقم 13: أنواع InputPrivacyRule الثلاثة عشر) وPR
@@ -21,17 +21,18 @@
   وChatMemberUpdated وChatInviteLink وChatJoinRequest
   وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
   وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
-  رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
-  ودفعة types رقم 17 (أنواع stories/media: AreaPosition
-  وMediaArea وLivePhoto وStoryView وStoriesStealthMode
-  وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
-  اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
-  وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59
-  ودفعة types رقم 19 (عائلة InputRichBlock الستة والعشرون)
-  اتدمجت في PR رقم 60 عند `main` رقم `560dde1`، ودفعة types
-  رقم 20 (عائلة stickers/gifts: StickerSet وInputSticker وعائلة
-  Gift والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
-  للمراجعة وموافقة الدمج، و2050 اختبار محليًا على فرعها.
+  رقم 17 (أنواع stories/media: AreaPosition وMediaArea
+  وLivePhoto وStoryView وStoriesStealthMode وAnimatedChatPhoto
+  وChatPhotoSticker وإكمال ChatPhoto) اتدمجت في PR رقم 58،
+  ودفعة types رقم 18 (عائلة InlineQuery) اتدمجت في PR رقم 59،
+  ودفعة types رقم 19 (عائلة InputRichBlock) اتدمجت في PR رقم 60،
+  ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) اتدمجت في
+  PR رقم 57 عند `main` رقم `1545102`، ودفعة types رقم 20
+  (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
+  والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
+  للمراجعة وموافقة الدمج في PR رقم 61 بعد مزامنتها على `main`
+  الجديد. **2059 اختبار**
+  (404 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 20.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell

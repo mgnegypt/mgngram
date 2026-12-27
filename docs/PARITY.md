@@ -703,18 +703,18 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `InputInvoiceMessageContent`
 - [x] `InputInvoiceName`
 - [x] `InputLocationMessageContent`
-- [ ] `InputMedia`
-- [ ] `InputMediaAnimation`
-- [ ] `InputMediaAudio`
-- [ ] `InputMediaDocument`
-- [ ] `InputMediaLink`
-- [ ] `InputMediaLivePhoto`
-- [ ] `InputMediaLocation`
-- [ ] `InputMediaPhoto`
-- [ ] `InputMediaSticker`
-- [ ] `InputMediaVenue`
-- [ ] `InputMediaVideo`
-- [ ] `InputMediaVoiceNote`
+- [x] `InputMedia`
+- [x] `InputMediaAnimation`
+- [x] `InputMediaAudio`
+- [x] `InputMediaDocument`
+- [x] `InputMediaLink`
+- [x] `InputMediaLivePhoto`
+- [x] `InputMediaLocation`
+- [x] `InputMediaPhoto`
+- [x] `InputMediaSticker`
+- [x] `InputMediaVenue`
+- [x] `InputMediaVideo`
+- [x] `InputMediaVoiceNote`
 - [x] `InputMessageContent`
 - [x] `InputPhoneContact`
 - [ ] `InputPollMedia`

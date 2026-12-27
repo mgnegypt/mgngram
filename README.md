@@ -47,17 +47,15 @@ Invoice) وPR رقم 50 (دفعة types رقم 11: أنواع payments
 وChatMemberUpdated وChatInviteLink وChatJoinRequest
 وChatJoiner وChatAdminWithInviteLinks وFailedToAddMember
 وعائلة ChatJoinResult) اتدمجت في PR رقم 56، ودفعة types
-رقم 16 (عائلة InputMedia) في PR رقم 57 مفتوحة للمراجعة،
-ودفعة types رقم 17 (أنواع stories/media: AreaPosition
-وMediaArea وLivePhoto وStoryView وStoriesStealthMode
-وAnimatedChatPhoto وChatPhotoSticker وإكمال ChatPhoto)
-اتدمجت في PR رقم 58، ودفعة types رقم 18 (عائلة InlineQuery
-وInlineQueryResult وChosenInlineResult) اتدمجت في PR رقم 59،
-ودفعة types رقم 19 (عائلة InputRichBlock الستة والعشرون)
-اتدمجت في PR رقم 60، ودفعة types رقم 20 (عائلة stickers/gifts:
+رقم 17 (أنواع stories/media) اتدمجت في PR رقم 58، ودفعة
+types رقم 18 (عائلة InlineQuery) اتدمجت في PR رقم 59، ودفعة
+types رقم 19 (عائلة InputRichBlock) اتدمجت في PR رقم 60، ودفعة
+types رقم 16 (عائلة InputMedia) اتدمجت في PR رقم 57 عند
+`main` رقم `1545102`، ودفعة types رقم 20 (عائلة stickers/gifts:
 StickerSet وInputSticker وعائلة Gift والمزادات وإعادة البيع
-والترقية وأكواد الهدايا) مفتوحة للمراجعة وموافقة الدمج،
-و2050 اختبار محليًا على فرعها. المكتبة لسه مش
+والترقية وأكواد الهدايا) مفتوحة للمراجعة وموافقة الدمج في
+PR رقم 61 بعد مزامنتها على `main` الجديد، و**2059 اختبار**
+على فرعها. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.
