@@ -31,8 +31,8 @@
   (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
   والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
   للمراجعة وموافقة الدمج في PR رقم 61 بعد مزامنتها على `main`
-  الجديد. **2059 اختبار**
-  (404 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 20.
+  الجديد. **2062 اختبار**
+  (407 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 20.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell
