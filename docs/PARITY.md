@@ -763,17 +763,17 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `InputRichMessageContent`
 - [ ] `InputRichMessageMedia`
 - [ ] `InputSharedWidgetMessageContent`
-- [ ] `InputSticker`
+- [x] `InputSticker`
 - [x] `InputTextMessageContent`
 - [x] `InputVenueMessageContent`
 - [ ] `InputWidgetMessageContent`
 - [ ] `List`
 - [x] `Animation`
-- [ ] `AuctionBid`
-- [ ] `AuctionRound`
-- [ ] `AuctionState`
-- [ ] `AuctionStateActive`
-- [ ] `AuctionStateFinished`
+- [x] `AuctionBid`
+- [x] `AuctionRound`
+- [x] `AuctionState`
+- [x] `AuctionStateActive`
+- [x] `AuctionStateFinished`
 - [x] `Audio`
 - [ ] `AvailableEffect`
 - [ ] `BoostsStatus`
@@ -785,7 +785,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ChatOwnerChanged`
 - [ ] `ChatOwnerLeft`
 - [ ] `ChatTheme`
-- [ ] `CheckedGiftCode`
+- [x] `CheckedGiftCode`
 - [x] `Checklist`
 - [x] `ChecklistTask`
 - [ ] `ChecklistTasksAdded`
@@ -795,9 +795,9 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `CommunityChatRemoved`
 - [x] `Contact`
 - [ ] `ContactRegistered`
-- [ ] `CraftGiftResult`
-- [ ] `CraftGiftResultSuccess`
-- [ ] `CraftGiftResultFail`
+- [x] `CraftGiftResult`
+- [x] `CraftGiftResultSuccess`
+- [x] `CraftGiftResultFail`
 - [x] `Dice`
 - [ ] `DirectMessagePriceChanged`
 - [ ] `DirectMessagesTopic`
@@ -815,22 +815,22 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Game`
 - [ ] `GeneralForumTopicHidden`
 - [ ] `GeneralForumTopicUnhidden`
-- [ ] `Gift`
-- [ ] `GiftAttribute`
-- [ ] `GiftAuction`
-- [ ] `GiftAuctionState`
-- [ ] `GiftCollection`
-- [ ] `GiftPurchaseLimit`
-- [ ] `GiftResaleParameters`
-- [ ] `GiftResalePrice`
-- [ ] `GiftResalePriceStar`
-- [ ] `GiftResalePriceTon`
-- [ ] `GiftUpgradePreview`
-- [ ] `GiftUpgradePrice`
-- [ ] `GiftUpgradeVariants`
-- [ ] `GiftedGrams`
-- [ ] `GiftedPremium`
-- [ ] `GiftedStars`
+- [x] `Gift`
+- [x] `GiftAttribute`
+- [x] `GiftAuction`
+- [x] `GiftAuctionState`
+- [x] `GiftCollection`
+- [x] `GiftPurchaseLimit`
+- [x] `GiftResaleParameters`
+- [x] `GiftResalePrice`
+- [x] `GiftResalePriceStar`
+- [x] `GiftResalePriceTon`
+- [x] `GiftUpgradePreview`
+- [x] `GiftUpgradePrice`
+- [x] `GiftUpgradeVariants`
+- [x] `GiftedGrams`
+- [x] `GiftedPremium`
+- [x] `GiftedStars`
 - [x] `Giveaway`
 - [ ] `GiveawayCompleted`
 - [ ] `GiveawayCreated`
@@ -881,7 +881,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `PollOption`
 - [ ] `PollOptionAdded`
 - [ ] `PollOptionDeleted`
-- [ ] `PremiumGiftCode`
+- [x] `PremiumGiftCode`
 - [ ] `ProximityAlertTriggered`
 - [x] `Reaction`
 - [x] `RefundedPayment`
@@ -949,7 +949,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `ScreenshotTaken`
 - [x] `StarAmount`
 - [x] `Sticker`
-- [ ] `StickerSet`
+- [x] `StickerSet`
 - [x] `Story`
 - [x] `StoryView`
 - [x] `StrippedThumbnail`
@@ -972,21 +972,21 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `TonConnectRequestStateAccepted`
 - [ ] `TonConnectRequestStateRejected`
 - [ ] `TonWalletTransfer`
-- [ ] `UniqueGiftBackdropColors`
-- [ ] `UpgradedGiftAttributeId`
-- [ ] `UpgradedGiftAttributeIdBackdrop`
-- [ ] `UpgradedGiftAttributeIdModel`
-- [ ] `UpgradedGiftAttributeIdSymbol`
-- [ ] `UpgradedGiftAttributeRarity`
-- [ ] `UpgradedGiftAttributeRarityPerMille`
-- [ ] `UpgradedGiftAttributeRarityUncommon`
-- [ ] `UpgradedGiftAttributeRarityRare`
-- [ ] `UpgradedGiftAttributeRarityEpic`
-- [ ] `UpgradedGiftAttributeRarityLegendary`
-- [ ] `UpgradedGiftOriginalDetails`
-- [ ] `UpgradedGiftPurchaseOffer`
-- [ ] `UpgradedGiftPurchaseOfferRejected`
-- [ ] `UpgradedGiftValueInfo`
+- [x] `UniqueGiftBackdropColors`
+- [x] `UpgradedGiftAttributeId`
+- [x] `UpgradedGiftAttributeIdBackdrop`
+- [x] `UpgradedGiftAttributeIdModel`
+- [x] `UpgradedGiftAttributeIdSymbol`
+- [x] `UpgradedGiftAttributeRarity`
+- [x] `UpgradedGiftAttributeRarityPerMille`
+- [x] `UpgradedGiftAttributeRarityUncommon`
+- [x] `UpgradedGiftAttributeRarityRare`
+- [x] `UpgradedGiftAttributeRarityEpic`
+- [x] `UpgradedGiftAttributeRarityLegendary`
+- [x] `UpgradedGiftOriginalDetails`
+- [x] `UpgradedGiftPurchaseOffer`
+- [x] `UpgradedGiftPurchaseOfferRejected`
+- [x] `UpgradedGiftValueInfo`
 - [x] `Venue`
 - [x] `Video`
 - [x] `VideoNote`
@@ -997,7 +997,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `WriteAccessAllowed`
 - [ ] `Object`
 - [ ] `Update`
-- [ ] `AcceptedGiftTypes`
+- [x] `AcceptedGiftTypes`
 - [x] `AnimatedChatPhoto`
 - [ ] `Birthday`
 - [ ] `BotVerification`

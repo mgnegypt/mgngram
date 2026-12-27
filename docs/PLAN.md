@@ -26,11 +26,17 @@
   وChatPhotoSticker وإكمال ChatPhoto) اتدمجت في PR رقم 58،
   ودفعة types رقم 18 (عائلة InlineQuery) اتدمجت في PR رقم 59،
   ودفعة types رقم 19 (عائلة InputRichBlock) اتدمجت في PR رقم 60،
-  ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) مفتوحة
-  للمراجعة وموافقة الدمج في PR رقم 57 بعد مزامنتها على `main`
-  رقم `560dde1`. **2046 اختبار**
-  (391 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 16. bound methods وحقل matches معلنة
-  لدفعات لاحقة.
+  ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) اتدمجت في
+  PR رقم 57 عند `main` رقم `1545102`، ودفعة types رقم 20
+  (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
+  والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
+  للمراجعة وموافقة الدمج في PR رقم 61 بعد مزامنتها على `main`
+  الجديد. **2062 اختبار**
+  (407 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 20.
+  bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
+  InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
+  وحقول RichText وRichBlockCaption وRichBlockTableCell
+  وRichMessageButton شايلة raw TL صريح لحد دفعاتها.
 - المراحل 0 و1 و2 و3 و4 خلصت واتدمجت، بما فيها ربط العميل
   والـcatch-up وإعادة الاتصال وإبطال كاش الرتب. الإثبات الحي تم
   ببوت الاختبار: get_me على DC4، ورسالة ورد، وبعد الإيقاف
