@@ -54,8 +54,10 @@ types رقم 16 (عائلة InputMedia) اتدمجت في PR رقم 57 عند
 `main` رقم `1545102`، ودفعة types رقم 20 (عائلة stickers/gifts:
 StickerSet وInputSticker وعائلة Gift والمزادات وإعادة البيع
 والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
-`main` رقم `bc60bdb`، و**2062 اختبار**
-على `main`. المكتبة لسه مش
+`main` رقم `bc60bdb`، ودفعة types رقم 22 (عائلة
+chat/admin-event: ChatEvent وعائلة ChatEventAction
+وChatEventLogFilters) مفتوحة للمراجعة، و**2068 اختبار**
+على فرعها. المكتبة لسه مش
 كاملة كبديل Kurigram: باقي الـtypes والـmethods والميديا والمكالمات
 بيتبنوا مرحلة مرحلة حسب [docs/PLAN.md](docs/PLAN.md)، وكل بند بيتعلم
 عليه في [docs/PARITY.md](docs/PARITY.md) بس لما يتنفذ ويتختبر فعلًا.

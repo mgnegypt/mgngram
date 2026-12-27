@@ -30,8 +30,13 @@
   PR رقم 57 عند `main` رقم `1545102`، ودفعة types رقم 20
   (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
   والمزادات وإعادة البيع والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
-  `main` رقم `bc60bdb`. **2062 اختبار**
-  (407 في mgngram و1652 في mgngram-tl و3 wire) على `main`.
+  `main` رقم `bc60bdb`، ودفعة types رقم 22 (عائلة chat/admin-event:
+  ChatEvent وعائلة ChatEventAction وChatEventLogFilters، ستة
+  وخمسون بندًا) مفتوحة للمراجعة. **2068 اختبار**
+  (413 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 22.
+  الأنواع المتداخلة ChatReactions وChatBackground وForumTopic
+  شايلة raw TL كامل لحد دفعاتها، ومعرف anti-spam بييجي من
+  العميل زي app config بتاع Kurigram.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell

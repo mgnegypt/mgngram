@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod bot;
 pub mod chat;
+pub mod chat_admin_event;
 pub mod chat_member;
 pub mod content;
 pub mod inline;
@@ -41,6 +42,34 @@ pub use bot::{
     MenuButtonWebApp,
 };
 pub use chat::{Chat, ChatAdministratorRights, ChatPermissions, ChatPhoto, ChatRaw};
+pub use chat_admin_event::{
+    ChatEvent, ChatEventAction, ChatEventActionAccentColorChanged,
+    ChatEventActionActiveUsernamesChanged, ChatEventActionAutomaticTranslationToggled,
+    ChatEventActionAvailableReactionsChanged, ChatEventActionBackgroundChanged,
+    ChatEventActionCustomEmojiStickerSetChanged, ChatEventActionDescriptionChanged,
+    ChatEventActionEmojiStatusChanged, ChatEventActionForumTopicCreated,
+    ChatEventActionForumTopicDeleted, ChatEventActionForumTopicEdited,
+    ChatEventActionForumTopicPinned, ChatEventActionForumTopicToggleIsClosed,
+    ChatEventActionForumTopicToggleIsHidden, ChatEventActionHasAggressiveAntiSpamEnabledToggled,
+    ChatEventActionHasProtectedContentToggled, ChatEventActionInviteLinkDeleted,
+    ChatEventActionInviteLinkEdited, ChatEventActionInviteLinkRevoked,
+    ChatEventActionInvitesToggled, ChatEventActionIsAllHistoryAvailableToggled,
+    ChatEventActionIsForumToggled, ChatEventActionLinkedChatChanged,
+    ChatEventActionLocationChanged, ChatEventActionMemberInvited, ChatEventActionMemberJoined,
+    ChatEventActionMemberJoinedByInviteLink, ChatEventActionMemberJoinedByRequest,
+    ChatEventActionMemberLeft, ChatEventActionMemberPromoted, ChatEventActionMemberRestricted,
+    ChatEventActionMemberSubscriptionExtended, ChatEventActionMemberTagChanged,
+    ChatEventActionMessageAutoDeleteTimeChanged, ChatEventActionMessageDeleted,
+    ChatEventActionMessageEdited, ChatEventActionMessagePinned, ChatEventActionMessageUnpinned,
+    ChatEventActionPermissionsChanged, ChatEventActionPhotoChanged, ChatEventActionPollStopped,
+    ChatEventActionProfileAccentColorChanged, ChatEventActionShowMessageSenderToggled,
+    ChatEventActionSignMessagesToggled, ChatEventActionSlowModeDelayChanged,
+    ChatEventActionStickerSetChanged, ChatEventActionTitleChanged, ChatEventActionUsernameChanged,
+    ChatEventActionVideoChatCreated, ChatEventActionVideoChatEnded,
+    ChatEventActionVideoChatMuteNewParticipantsToggled,
+    ChatEventActionVideoChatParticipantIsMutedToggled,
+    ChatEventActionVideoChatParticipantVolumeLevelChanged, ChatEventLogFilters,
+};
 pub use chat_member::{
     ChatAdminWithInviteLinks, ChatInviteLink, ChatJoinRequest, ChatJoinResult,
     ChatJoinResultDeclined, ChatJoinResultGuardBotApprovalRequired, ChatJoinResultRequestSent,

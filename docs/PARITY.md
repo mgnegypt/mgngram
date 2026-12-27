@@ -1010,62 +1010,62 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Chat`
 - [x] `ChatAdminWithInviteLinks`
 - [x] `ChatAdministratorRights`
-- [ ] `ChatEvent`
-- [ ] `ChatEventAction`
-- [ ] `ChatEventActionMessageEdited`
-- [ ] `ChatEventActionMessageDeleted`
-- [ ] `ChatEventActionMessagePinned`
-- [ ] `ChatEventActionMessageUnpinned`
-- [ ] `ChatEventActionPollStopped`
-- [ ] `ChatEventActionMemberJoined`
-- [ ] `ChatEventActionMemberJoinedByInviteLink`
-- [ ] `ChatEventActionMemberJoinedByRequest`
-- [ ] `ChatEventActionMemberInvited`
-- [ ] `ChatEventActionMemberLeft`
-- [ ] `ChatEventActionMemberPromoted`
-- [ ] `ChatEventActionMemberRestricted`
-- [ ] `ChatEventActionMemberTagChanged`
-- [ ] `ChatEventActionMemberSubscriptionExtended`
-- [ ] `ChatEventActionAvailableReactionsChanged`
-- [ ] `ChatEventActionBackgroundChanged`
-- [ ] `ChatEventActionDescriptionChanged`
-- [ ] `ChatEventActionEmojiStatusChanged`
-- [ ] `ChatEventActionLinkedChatChanged`
-- [ ] `ChatEventActionLocationChanged`
-- [ ] `ChatEventActionMessageAutoDeleteTimeChanged`
-- [ ] `ChatEventActionPermissionsChanged`
-- [ ] `ChatEventActionPhotoChanged`
-- [ ] `ChatEventActionSlowModeDelayChanged`
-- [ ] `ChatEventActionStickerSetChanged`
-- [ ] `ChatEventActionCustomEmojiStickerSetChanged`
-- [ ] `ChatEventActionTitleChanged`
-- [ ] `ChatEventActionUsernameChanged`
-- [ ] `ChatEventActionActiveUsernamesChanged`
-- [ ] `ChatEventActionAccentColorChanged`
-- [ ] `ChatEventActionProfileAccentColorChanged`
-- [ ] `ChatEventActionHasProtectedContentToggled`
-- [ ] `ChatEventActionInvitesToggled`
-- [ ] `ChatEventActionIsAllHistoryAvailableToggled`
-- [ ] `ChatEventActionHasAggressiveAntiSpamEnabledToggled`
-- [ ] `ChatEventActionSignMessagesToggled`
-- [ ] `ChatEventActionShowMessageSenderToggled`
-- [ ] `ChatEventActionAutomaticTranslationToggled`
-- [ ] `ChatEventActionInviteLinkEdited`
-- [ ] `ChatEventActionInviteLinkRevoked`
-- [ ] `ChatEventActionInviteLinkDeleted`
-- [ ] `ChatEventActionVideoChatCreated`
-- [ ] `ChatEventActionVideoChatEnded`
-- [ ] `ChatEventActionVideoChatMuteNewParticipantsToggled`
-- [ ] `ChatEventActionVideoChatParticipantIsMutedToggled`
-- [ ] `ChatEventActionVideoChatParticipantVolumeLevelChanged`
-- [ ] `ChatEventActionIsForumToggled`
-- [ ] `ChatEventActionForumTopicCreated`
-- [ ] `ChatEventActionForumTopicEdited`
-- [ ] `ChatEventActionForumTopicToggleIsClosed`
-- [ ] `ChatEventActionForumTopicToggleIsHidden`
-- [ ] `ChatEventActionForumTopicDeleted`
-- [ ] `ChatEventActionForumTopicPinned`
-- [ ] `ChatEventLogFilters`
+- [x] `ChatEvent`
+- [x] `ChatEventAction`
+- [x] `ChatEventActionMessageEdited`
+- [x] `ChatEventActionMessageDeleted`
+- [x] `ChatEventActionMessagePinned`
+- [x] `ChatEventActionMessageUnpinned`
+- [x] `ChatEventActionPollStopped`
+- [x] `ChatEventActionMemberJoined`
+- [x] `ChatEventActionMemberJoinedByInviteLink`
+- [x] `ChatEventActionMemberJoinedByRequest`
+- [x] `ChatEventActionMemberInvited`
+- [x] `ChatEventActionMemberLeft`
+- [x] `ChatEventActionMemberPromoted`
+- [x] `ChatEventActionMemberRestricted`
+- [x] `ChatEventActionMemberTagChanged`
+- [x] `ChatEventActionMemberSubscriptionExtended`
+- [x] `ChatEventActionAvailableReactionsChanged`
+- [x] `ChatEventActionBackgroundChanged`
+- [x] `ChatEventActionDescriptionChanged`
+- [x] `ChatEventActionEmojiStatusChanged`
+- [x] `ChatEventActionLinkedChatChanged`
+- [x] `ChatEventActionLocationChanged`
+- [x] `ChatEventActionMessageAutoDeleteTimeChanged`
+- [x] `ChatEventActionPermissionsChanged`
+- [x] `ChatEventActionPhotoChanged`
+- [x] `ChatEventActionSlowModeDelayChanged`
+- [x] `ChatEventActionStickerSetChanged`
+- [x] `ChatEventActionCustomEmojiStickerSetChanged`
+- [x] `ChatEventActionTitleChanged`
+- [x] `ChatEventActionUsernameChanged`
+- [x] `ChatEventActionActiveUsernamesChanged`
+- [x] `ChatEventActionAccentColorChanged`
+- [x] `ChatEventActionProfileAccentColorChanged`
+- [x] `ChatEventActionHasProtectedContentToggled`
+- [x] `ChatEventActionInvitesToggled`
+- [x] `ChatEventActionIsAllHistoryAvailableToggled`
+- [x] `ChatEventActionHasAggressiveAntiSpamEnabledToggled`
+- [x] `ChatEventActionSignMessagesToggled`
+- [x] `ChatEventActionShowMessageSenderToggled`
+- [x] `ChatEventActionAutomaticTranslationToggled`
+- [x] `ChatEventActionInviteLinkEdited`
+- [x] `ChatEventActionInviteLinkRevoked`
+- [x] `ChatEventActionInviteLinkDeleted`
+- [x] `ChatEventActionVideoChatCreated`
+- [x] `ChatEventActionVideoChatEnded`
+- [x] `ChatEventActionVideoChatMuteNewParticipantsToggled`
+- [x] `ChatEventActionVideoChatParticipantIsMutedToggled`
+- [x] `ChatEventActionVideoChatParticipantVolumeLevelChanged`
+- [x] `ChatEventActionIsForumToggled`
+- [x] `ChatEventActionForumTopicCreated`
+- [x] `ChatEventActionForumTopicEdited`
+- [x] `ChatEventActionForumTopicToggleIsClosed`
+- [x] `ChatEventActionForumTopicToggleIsHidden`
+- [x] `ChatEventActionForumTopicDeleted`
+- [x] `ChatEventActionForumTopicPinned`
+- [x] `ChatEventLogFilters`
 - [ ] `ChatFolderInviteLinkInfo`
 - [x] `ChatInviteLink`
 - [x] `ChatJoinRequest`
