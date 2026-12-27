@@ -777,7 +777,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `Audio`
 - [ ] `AvailableEffect`
 - [ ] `BoostsStatus`
-- [x] `BusinessMessage`
+- [ ] `BusinessMessage`
 - [ ] `ChatBackground`
 - [ ] `ChatBoost`
 - [ ] `ChatHasProtectedContentDisableRequested`
@@ -999,73 +999,73 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `Update`
 - [x] `AcceptedGiftTypes`
 - [x] `AnimatedChatPhoto`
-- [x] `Birthday`
-- [x] `BotVerification`
-- [x] `BusinessBotRights`
-- [x] `BusinessConnection`
-- [x] `BusinessIntro`
-- [x] `BusinessRecipients`
-- [x] `BusinessWeeklyOpen`
-- [x] `BusinessWorkingHours`
+- [ ] `Birthday`
+- [ ] `BotVerification`
+- [ ] `BusinessBotRights`
+- [ ] `BusinessConnection`
+- [ ] `BusinessIntro`
+- [ ] `BusinessRecipients`
+- [ ] `BusinessWeeklyOpen`
+- [ ] `BusinessWorkingHours`
 - [ ] `Chat`
 - [x] `ChatAdminWithInviteLinks`
 - [x] `ChatAdministratorRights`
-- [x] `ChatEvent`
-- [x] `ChatEventAction`
-- [x] `ChatEventActionMessageEdited`
-- [x] `ChatEventActionMessageDeleted`
-- [x] `ChatEventActionMessagePinned`
-- [x] `ChatEventActionMessageUnpinned`
-- [x] `ChatEventActionPollStopped`
-- [x] `ChatEventActionMemberJoined`
-- [x] `ChatEventActionMemberJoinedByInviteLink`
-- [x] `ChatEventActionMemberJoinedByRequest`
-- [x] `ChatEventActionMemberInvited`
-- [x] `ChatEventActionMemberLeft`
-- [x] `ChatEventActionMemberPromoted`
-- [x] `ChatEventActionMemberRestricted`
-- [x] `ChatEventActionMemberTagChanged`
-- [x] `ChatEventActionMemberSubscriptionExtended`
-- [x] `ChatEventActionAvailableReactionsChanged`
-- [x] `ChatEventActionBackgroundChanged`
-- [x] `ChatEventActionDescriptionChanged`
-- [x] `ChatEventActionEmojiStatusChanged`
-- [x] `ChatEventActionLinkedChatChanged`
-- [x] `ChatEventActionLocationChanged`
-- [x] `ChatEventActionMessageAutoDeleteTimeChanged`
-- [x] `ChatEventActionPermissionsChanged`
-- [x] `ChatEventActionPhotoChanged`
-- [x] `ChatEventActionSlowModeDelayChanged`
-- [x] `ChatEventActionStickerSetChanged`
-- [x] `ChatEventActionCustomEmojiStickerSetChanged`
-- [x] `ChatEventActionTitleChanged`
-- [x] `ChatEventActionUsernameChanged`
-- [x] `ChatEventActionActiveUsernamesChanged`
-- [x] `ChatEventActionAccentColorChanged`
-- [x] `ChatEventActionProfileAccentColorChanged`
-- [x] `ChatEventActionHasProtectedContentToggled`
-- [x] `ChatEventActionInvitesToggled`
-- [x] `ChatEventActionIsAllHistoryAvailableToggled`
-- [x] `ChatEventActionHasAggressiveAntiSpamEnabledToggled`
-- [x] `ChatEventActionSignMessagesToggled`
-- [x] `ChatEventActionShowMessageSenderToggled`
-- [x] `ChatEventActionAutomaticTranslationToggled`
-- [x] `ChatEventActionInviteLinkEdited`
-- [x] `ChatEventActionInviteLinkRevoked`
-- [x] `ChatEventActionInviteLinkDeleted`
-- [x] `ChatEventActionVideoChatCreated`
-- [x] `ChatEventActionVideoChatEnded`
-- [x] `ChatEventActionVideoChatMuteNewParticipantsToggled`
-- [x] `ChatEventActionVideoChatParticipantIsMutedToggled`
-- [x] `ChatEventActionVideoChatParticipantVolumeLevelChanged`
-- [x] `ChatEventActionIsForumToggled`
-- [x] `ChatEventActionForumTopicCreated`
-- [x] `ChatEventActionForumTopicEdited`
-- [x] `ChatEventActionForumTopicToggleIsClosed`
-- [x] `ChatEventActionForumTopicToggleIsHidden`
-- [x] `ChatEventActionForumTopicDeleted`
-- [x] `ChatEventActionForumTopicPinned`
-- [x] `ChatEventLogFilters`
+- [ ] `ChatEvent`
+- [ ] `ChatEventAction`
+- [ ] `ChatEventActionMessageEdited`
+- [ ] `ChatEventActionMessageDeleted`
+- [ ] `ChatEventActionMessagePinned`
+- [ ] `ChatEventActionMessageUnpinned`
+- [ ] `ChatEventActionPollStopped`
+- [ ] `ChatEventActionMemberJoined`
+- [ ] `ChatEventActionMemberJoinedByInviteLink`
+- [ ] `ChatEventActionMemberJoinedByRequest`
+- [ ] `ChatEventActionMemberInvited`
+- [ ] `ChatEventActionMemberLeft`
+- [ ] `ChatEventActionMemberPromoted`
+- [ ] `ChatEventActionMemberRestricted`
+- [ ] `ChatEventActionMemberTagChanged`
+- [ ] `ChatEventActionMemberSubscriptionExtended`
+- [ ] `ChatEventActionAvailableReactionsChanged`
+- [ ] `ChatEventActionBackgroundChanged`
+- [ ] `ChatEventActionDescriptionChanged`
+- [ ] `ChatEventActionEmojiStatusChanged`
+- [ ] `ChatEventActionLinkedChatChanged`
+- [ ] `ChatEventActionLocationChanged`
+- [ ] `ChatEventActionMessageAutoDeleteTimeChanged`
+- [ ] `ChatEventActionPermissionsChanged`
+- [ ] `ChatEventActionPhotoChanged`
+- [ ] `ChatEventActionSlowModeDelayChanged`
+- [ ] `ChatEventActionStickerSetChanged`
+- [ ] `ChatEventActionCustomEmojiStickerSetChanged`
+- [ ] `ChatEventActionTitleChanged`
+- [ ] `ChatEventActionUsernameChanged`
+- [ ] `ChatEventActionActiveUsernamesChanged`
+- [ ] `ChatEventActionAccentColorChanged`
+- [ ] `ChatEventActionProfileAccentColorChanged`
+- [ ] `ChatEventActionHasProtectedContentToggled`
+- [ ] `ChatEventActionInvitesToggled`
+- [ ] `ChatEventActionIsAllHistoryAvailableToggled`
+- [ ] `ChatEventActionHasAggressiveAntiSpamEnabledToggled`
+- [ ] `ChatEventActionSignMessagesToggled`
+- [ ] `ChatEventActionShowMessageSenderToggled`
+- [ ] `ChatEventActionAutomaticTranslationToggled`
+- [ ] `ChatEventActionInviteLinkEdited`
+- [ ] `ChatEventActionInviteLinkRevoked`
+- [ ] `ChatEventActionInviteLinkDeleted`
+- [ ] `ChatEventActionVideoChatCreated`
+- [ ] `ChatEventActionVideoChatEnded`
+- [ ] `ChatEventActionVideoChatMuteNewParticipantsToggled`
+- [ ] `ChatEventActionVideoChatParticipantIsMutedToggled`
+- [ ] `ChatEventActionVideoChatParticipantVolumeLevelChanged`
+- [ ] `ChatEventActionIsForumToggled`
+- [ ] `ChatEventActionForumTopicCreated`
+- [ ] `ChatEventActionForumTopicEdited`
+- [ ] `ChatEventActionForumTopicToggleIsClosed`
+- [ ] `ChatEventActionForumTopicToggleIsHidden`
+- [ ] `ChatEventActionForumTopicDeleted`
+- [ ] `ChatEventActionForumTopicPinned`
+- [ ] `ChatEventLogFilters`
 - [ ] `ChatFolderInviteLinkInfo`
 - [x] `ChatInviteLink`
 - [x] `ChatJoinRequest`
@@ -1081,7 +1081,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [x] `ChatPhoto`
 - [x] `ChatPhotoSticker`
 - [ ] `ChatReactions`
-- [x] `ChatSettings`
+- [ ] `ChatSettings`
 - [ ] `ChatShareTheme`
 - [ ] `ChatShareThemeEmoji`
 - [ ] `ChatShareThemeUniqueGift`
@@ -1097,19 +1097,19 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `CommunityPermissions`
 - [ ] `Dialog`
 - [ ] `EmojiStatus`
-- [x] `EmojiType`
-- [x] `EmojiTypeEmoji`
-- [x] `EmojiTypeCustomEmoji`
+- [ ] `EmojiType`
+- [ ] `EmojiTypeEmoji`
+- [ ] `EmojiTypeCustomEmoji`
 - [x] `FailedToAddMember`
 - [ ] `Folder`
 - [ ] `FolderInviteLink`
 - [ ] `FoundContacts`
-- [x] `GlobalPrivacySettings`
+- [ ] `GlobalPrivacySettings`
 - [ ] `GroupCallMember`
 - [ ] `HistoryCleared`
 - [ ] `PhoneCallEnded`
 - [ ] `PhoneCallStarted`
-- [x] `PrivacyRule`
+- [ ] `PrivacyRule`
 - [x] `Restriction`
 - [x] `StoriesStealthMode`
 - [ ] `TonWalletOwnershipProof`
@@ -1119,7 +1119,7 @@ Every item starts unchecked. An item is checked only when the Rust equivalent is
 - [ ] `TonWalletState`
 - [ ] `Link`
 - [ ] `User`
-- [x] `UserRating`
+- [ ] `UserRating`
 - [ ] `UserTonWalletAddress`
 - [x] `Username`
 - [ ] `VerificationStatus`
