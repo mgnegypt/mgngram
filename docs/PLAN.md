@@ -29,10 +29,9 @@
   ودفعة types رقم 16 (عائلة InputMedia الاثنا عشر) اتدمجت في
   PR رقم 57 عند `main` رقم `1545102`، ودفعة types رقم 20
   (عائلة stickers/gifts: StickerSet وInputSticker وعائلة Gift
-  والمزادات وإعادة البيع والترقية وأكواد الهدايا) مفتوحة
-  للمراجعة وموافقة الدمج في PR رقم 61 بعد مزامنتها على `main`
-  الجديد. **2062 اختبار**
-  (407 في mgngram و1652 في mgngram-tl و3 wire) على فرع دفعة 20.
+  والمزادات وإعادة البيع والترقية وأكواد الهدايا) اتدمجت في PR رقم 61 عند
+  `main` رقم `bc60bdb`. **2062 اختبار**
+  (407 في mgngram و1652 في mgngram-tl و3 wire) على `main`.
   bound methods وحقل matches معلنة لدفعات لاحقة، ورفع ميديا
   InputRichBlock الخارجية والمحلية شغل عميل لمرحلة methods،
   وحقول RichText وRichBlockCaption وRichBlockTableCell
